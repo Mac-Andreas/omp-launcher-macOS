@@ -37,7 +37,10 @@ pub async fn inject(
         .map(|d| d.join("injector.exe"));
 
     #[cfg(target_os = "windows")]
-    let injector_path: Option<std::path::PathBuf> = None;
+    let injector_path: Option<std::path::PathBuf> = {
+        let _ = &app_handle; // (only the Wine injector's path needs it)
+        None
+    };
     crate::ipc::ensure_listening();
 
     match injector::run_samp(
