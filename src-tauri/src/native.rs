@@ -1,4 +1,4 @@
-//! The native game: "GTA San Andreas.app" as MacAndreas builds it, a native
+//! The native game: "SA.app" as MacAndreas builds it, a native
 //! Apple-silicon recompile of GTA San Andreas 1.0. Settings > General > Game
 //! picks it (the default) or the game in a CrossOver bottle.
 //!
@@ -9,7 +9,7 @@
 //!   shared files) go into `~/Library/Application Support/MacAndreas/
 //!   multiplayer/<version>/`, and `.../multiplayer/current` holds the version,
 //!   then on line two the client: `samp` or `omp`.
-//! - The launcher runs `open -n -a "<path>/GTA San Andreas.app" --args -c -h
+//! - The launcher runs `open -n -a "<path>/SA.app" --args -c -h
 //!   <ip> -p <port> -n <nickname> [-z <password>] [-debug]`, the SA-MP
 //!   client's own command line.
 //!
@@ -24,7 +24,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const APP_NAME: &str = "GTA San Andreas.app";
+pub const APP_NAME: &str = "SA.app";
 const STAMP_PATH: &str = "Contents/Resources/MacAndreas/build.stamp";
 /// Look for the native app at this path instead (for testing the launcher with
 /// a stand-in app). Unset: /Applications, then ~/Applications.
@@ -116,7 +116,7 @@ pub fn find() -> NativeGame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fallback {
-    /// There's no GTA San Andreas.app.
+    /// There's no SA.app.
     NoApp,
     /// The app is there but can't join servers (no multiplayer=1).
     NoMultiplayer,
@@ -371,9 +371,9 @@ mod tests {
         app
     }
 
-    const STAMP: &str = "# GTA San Andreas.app as MacAndreas made it (scripts/stamp-app.sh).\n\
+    const STAMP: &str = "# SA.app as MacAndreas made it (scripts/stamp-app.sh).\n\
         format=1\nmade=2026-12-02T09:30:00Z\nmacandreas=0.3.0\nbuilt_with=53\nkit=\n\
-        commit=abc123\nsources=00\ngtasa=11\nscript=22\nsig=33\n";
+        commit=abc123\nsources=00\ngame=11\nscript=22\nsig=33\n";
 
     #[test]
     fn reads_the_stamp() {
@@ -415,7 +415,7 @@ mod tests {
         let none = NativeGame::default();
         let solo = NativeGame {
             found: true,
-            path: "/Applications/GTA San Andreas.app".into(),
+            path: "/Applications/SA.app".into(),
             stamp: None,
             multiplayer: false,
         };
@@ -441,7 +441,7 @@ mod tests {
                 (Route::Native, None)
             );
         }
-        assert_eq!(decide("native", &mp).app, "/Applications/GTA San Andreas.app");
+        assert_eq!(decide("native", &mp).app, "/Applications/SA.app");
     }
 
     #[test]
@@ -454,11 +454,11 @@ mod tests {
             join_args("CJ", "1.2.3.4", 7777, "pw x", true),
             ["-c", "-h", "1.2.3.4", "-p", "7777", "-n", "CJ", "-z", "pw x", "-debug"]
         );
-        let app = Path::new("/Applications/GTA San Andreas.app");
+        let app = Path::new("/Applications/SA.app");
         assert_eq!(
             open_args(app, &join_args("CJ", "1.2.3.4", 7777, "", true)),
             [
-                "-n", "-a", "/Applications/GTA San Andreas.app", "--args",
+                "-n", "-a", "/Applications/SA.app", "--args",
                 "-c", "-h", "1.2.3.4", "-p", "7777", "-n", "CJ", "-debug"
             ]
         );

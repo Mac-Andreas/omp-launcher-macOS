@@ -7,7 +7,7 @@ import { SAMPDLLVersions } from "../utils/types";
 
 const MAX_RECENT_NICKNAMES = 5;
 
-// Settings → General → Game. "native": GTA San Andreas.app as MacAndreas
+// Settings → General → Game. "native": SA.app as MacAndreas
 // builds it (the default); a join plays through CrossOver until that app can
 // join servers. "crossover": the game in a CrossOver bottle.
 export type GameChoice = "native" | "crossover";

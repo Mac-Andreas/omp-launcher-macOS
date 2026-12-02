@@ -14,7 +14,7 @@ export interface MacosHealth {
   bottle: string;
 }
 
-// What get_native_game reports about GTA San Andreas.app (native.rs).
+// What get_native_game reports about SA.app (native.rs).
 export interface NativeGame {
   found: boolean;
   path: string;

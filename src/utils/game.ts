@@ -261,7 +261,7 @@ export const CROSSOVER_URL = "https://www.codeweavers.com/crossover";
 interface GameLaunchPlan {
   route: "native" | "crossover";
   // Native was chosen but the join plays through CrossOver: there's no
-  // GTA San Andreas.app, or it can't join servers yet.
+  // SA.app, or it can't join servers yet.
   fallback: "no_app" | "no_multiplayer" | null;
   app: string;
 }
@@ -428,7 +428,7 @@ export const startGame = async (
   }
 
   // Settings → General → Game: Native (the default) joins with
-  // GTA San Andreas.app once it can join servers; until then the join plays
+  // SA.app once it can join servers; until then the join plays
   // through CrossOver below, unchanged, after a notice once per session.
   // (No plan, or no fallback, e.g. on Windows: the usual launch below.)
   const plan =
@@ -464,7 +464,7 @@ export const startGame = async (
           noApp
             ? t("native_cant_join_no_app", {
                 defaultValue:
-                  "GTA San Andreas.app isn't installed: build it with MacAndreas. The native game can't join servers yet anyway, so joins play through CrossOver.",
+                  "SA.app isn't installed: build it with MacAndreas. The native game can't join servers yet anyway, so joins play through CrossOver.",
               })
             : t("native_cant_join_no_mp", {
                 defaultValue:
@@ -521,7 +521,7 @@ export const startGame = async (
           plan?.fallback === "no_app"
             ? t("native_fallback_no_app", {
                 defaultValue:
-                  "(GTA San Andreas.app isn't installed: build it with MacAndreas.)",
+                  "(SA.app isn't installed: build it with MacAndreas.)",
               })
             : t("native_fallback_later", {
                 defaultValue:
