@@ -14,11 +14,12 @@ import TabBar from "../../components/TabBar";
 import Text from "../../components/Text";
 import { images } from "../../constants/images";
 import { useGenericPersistentState } from "../../states/genericStates";
+import { useSettings } from "../../states/settings";
 import { useSettingsModal } from "../../states/settingsModal";
 import { useTheme } from "../../states/theme";
 import { sc } from "../../utils/sizeScaler";
 import Advanced from "./Tab/Advanced";
-import Beta from "./Tab/Beta";
+import CrossOver from "./Tab/CrossOver";
 import General from "./Tab/General";
 import Languages from "./Tab/Languages";
 import License from "./Tab/License";
@@ -34,10 +35,10 @@ const MODAL_MARGIN_Y = 56;
 
 type TabType =
   | "general"
+  | "crossover"
   | "languages"
   | "advanced"
   | "privacy"
-  | "beta"
   | "license";
 
 const SettingsModal = () => {
@@ -46,14 +47,25 @@ const SettingsModal = () => {
   const { hide, visible } = useSettingsModal();
   const [selectedTab, setSelectedTab] = useState<TabType>("general");
   const { language } = useGenericPersistentState();
+  // The CrossOver tab is there only while General → Game is CrossOver.
+  const showCrossOver = useSettings((s) => s.game === "crossover");
 
   const tabs = useMemo(
     () => [
       {
-        label: t("settings_tab_overview", { defaultValue: "Overview" }),
+        label: t("settings_tab_general", { defaultValue: "General" }),
         type: "general",
         icon: images.icons.game,
       },
+      ...(showCrossOver
+        ? [
+            {
+              label: t("settings_tab_crossover", { defaultValue: "CrossOver" }),
+              type: "crossover",
+              icon: images.icons.bottle,
+            },
+          ]
+        : []),
       {
         label: t("settings_tab_preferences", { defaultValue: "Preferences" }),
         type: "languages",
@@ -70,30 +82,30 @@ const SettingsModal = () => {
         icon: images.icons.locked,
       },
       {
-        label: t("settings_tab_beta", { defaultValue: "Beta" }),
-        type: "beta",
-        icon: images.icons.warning,
-      },
-      {
         label: t("settings_tab_credits", { defaultValue: "Credits" }),
         type: "license",
         icon: images.icons.partner,
       },
     ],
-    [t, i18n.language]
+    [t, i18n.language, showCrossOver]
   );
 
   const tabComponents = useMemo(
     () => ({
       general: <General />,
+      crossover: <CrossOver />,
       languages: <Languages />,
       advanced: <Advanced />,
       license: <License />,
       privacy: <Privacy />,
-      beta: <Beta />,
     }),
     []
   );
+
+  // Game switched back to Native while the CrossOver tab was open.
+  useEffect(() => {
+    if (!showCrossOver && selectedTab === "crossover") setSelectedTab("general");
+  }, [showCrossOver, selectedTab]);
 
   const handleTabChange = useCallback((type: TabType) => {
     setSelectedTab(type);

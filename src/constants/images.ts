@@ -57,5 +57,6 @@ export const images = {
     mode: "icons/mode.svg",
     discord: "icons/discord.svg",
     warning: "icons/warning.svg",
+    bottle: "icons/bottle.svg",
   },
 };

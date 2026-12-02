@@ -15,9 +15,14 @@ import { useNotification } from "../states/notification";
 import { usePersistentServers } from "../states/servers";
 import { useSettings } from "../states/settings";
 import { useSettingsModal } from "../states/settingsModal";
-import { fetchServers, getIpAddress } from "../utils/helpers";
+import {
+  fetchServers,
+  getIpAddress,
+  getSampVersionName,
+} from "../utils/helpers";
 import { Log } from "./logger";
 import { PING_TIMEOUT_VALUE } from "./query";
+import { LATEST_SAMP_VERSION } from "./sampVersionMeta";
 import { sc } from "./sizeScaler";
 import {
   telemetryGameJoin,
@@ -234,6 +239,130 @@ export const checkResourceFilesAvailability = async () => {
   return Promise.all(checks);
 };
 
+export const CROSSOVER_URL = "https://www.codeweavers.com/crossover";
+
+// What the Rust side decided for a join with Settings → General → Game
+// (src-tauri/src/native.rs: plan_game_launch).
+interface GameLaunchPlan {
+  route: "native" | "crossover";
+  // Native was chosen but the join plays through CrossOver: there's no
+  // GTA San Andreas.app, or it can't join servers yet.
+  fallback: "no_app" | "no_multiplayer" | null;
+  app: string;
+}
+
+// The SA-MP client a join uses: the samp.dll to load and the version folder
+// it's staged under for the native game ("0.3.7-R5", ...; "custom" is the
+// bottle game folder's own samp.dll).
+const resolveSampDll = async (
+  sampVersion: SAMPDLLVersions,
+  gtasaPath: string
+): Promise<{ dll: string; version: string }> => {
+  const inGameFolder = gtasaPath ? await path.join(gtasaPath, "samp.dll") : "";
+  if (sampVersion === "custom" && inGameFolder && (await fs.exists(inGameFolder))) {
+    return { dll: inGameFolder, version: "custom" };
+  }
+  const picked = (
+    sampVersion === "custom" ? LATEST_SAMP_VERSION : sampVersion
+  ) as Exclude<SAMPDLLVersions, "custom">;
+  const file = validFileChecksums.get(picked)!;
+  return {
+    dll: await getLocalPath(file.path, file.name),
+    version: getSampVersionName(picked),
+  };
+};
+
+// Join with the native game (its stamp says multiplayer=1): native.rs stages
+// the client files and opens the app with the SA-MP command line.
+const startNativeGame = async (
+  server: Server,
+  nickname: string,
+  password: string,
+  sampVersion: SAMPDLLVersions
+) => {
+  const { gtasaPath, debugMode } = useSettings.getState();
+  const { setLaunching } = useGameLaunch.getState();
+  useGameLaunch.getState().setRetry(0, 0);
+  setLaunching(true);
+  try {
+    const { dll, version } = await resolveSampDll(sampVersion, gtasaPath);
+    await invoke("launch_native", {
+      name: nickname,
+      ip: await getIpAddress(server.ip),
+      port: server.port,
+      password,
+      debug: debugMode,
+      version,
+      dll,
+      ompFile: await getLocalPath("omp", "omp-client.dll"),
+      shared: await getLocalPath("samp", "shared"),
+    });
+  } catch (e) {
+    setLaunching(false);
+    showOkModal(
+      t("game_failed_to_start_title"),
+      e instanceof Error ? e.message : String(e)
+    );
+    return;
+  }
+  usePersistentServers.getState().addToRecentlyJoined(server);
+  telemetryGameJoin(`${server.ip}:${server.port}`, server.hostname, server.usingOmp);
+  useSettings.getState().addRecentNickname(nickname);
+
+  // Keep the launch overlay up until the game is there, then time the session.
+  const start = Date.now();
+  const TIMEOUT_MS = 60_000;
+  const tick = async () => {
+    if (!useGameLaunch.getState().launching) return;
+    const running = await invoke<boolean>("is_game_running").catch(() => false);
+    if (running) {
+      setLaunching(false);
+      const gameStart = Date.now();
+      const watchExit = async () => {
+        const still = await invoke<boolean>("is_game_running").catch(() => true);
+        if (still) {
+          setTimeout(watchExit, 5_000);
+        } else {
+          telemetryGameLeave(
+            `${server.ip}:${server.port}`,
+            Math.round((Date.now() - gameStart) / 1000)
+          );
+        }
+      };
+      setTimeout(watchExit, 5_000);
+      return;
+    }
+    if (Date.now() - start >= TIMEOUT_MS) {
+      setLaunching(false);
+      showOkModal(
+        t("game_failed_to_start_title"),
+        t("game_failed_to_start_description")
+      );
+      return;
+    }
+    setTimeout(tick, 800);
+  };
+  setTimeout(tick, 800);
+};
+
+// A Native join that has to play through CrossOver: is CrossOver there, with
+// the game in a bottle (or a gta-sa.exe picked by hand)?
+const crossOverReadyForFallback = async (
+  gtasaPath: string
+): Promise<"ok" | "no_crossover" | "no_game"> => {
+  try {
+    const health = await invoke<{ crossover: boolean; game_exe: boolean }>(
+      "get_macos_health",
+      { bottleName: useSettings.getState().bottleName }
+    );
+    if (!health.crossover) return "no_crossover";
+    if (health.game_exe) return "ok";
+  } catch {
+    return "no_crossover";
+  }
+  return gtasaPath && (await hasGameExe(gtasaPath)) ? "ok" : "no_game";
+};
+
 export const startGame = async (
   server: Server,
   nickname: string,
@@ -261,6 +390,128 @@ export const startGame = async (
     });
     useSettings.getState().addRecentNickname(nickname);
     return;
+  }
+
+  // Settings → General → Game: Native (the default) joins with
+  // GTA San Andreas.app once it can join servers; until then the join plays
+  // through CrossOver below, unchanged, after a notice once per session.
+  // (No plan, or no fallback, e.g. on Windows: the usual launch below.)
+  const plan =
+    useSettings.getState().game !== "crossover"
+      ? await invoke<GameLaunchPlan>("plan_game_launch", {
+          game: "native",
+        }).catch(() => null)
+      : null;
+  if (plan && (plan.route === "native" || plan.fallback)) {
+    if (!nickname || !nickname.trim()) {
+      const { useNicknameAlert } = await import("../states/nicknameAlert");
+      useNicknameAlert.getState().trigger();
+      return;
+    }
+  }
+  if (plan && plan.route === "native") {
+    await startNativeGame(server, nickname, password, sampVersion);
+    return;
+  }
+  if (plan && plan.fallback) {
+    const backToPrompt = () => {
+      showPrompt(true);
+      setServer(server);
+    };
+    const notReady = await crossOverReadyForFallback(gtasaPath);
+    if (notReady !== "ok") {
+      const noApp = plan?.fallback === "no_app";
+      showMessageBox({
+        title: t("native_cant_join_title", {
+          defaultValue: "Can't join this server yet",
+        }),
+        description: [
+          noApp
+            ? t("native_cant_join_no_app", {
+                defaultValue:
+                  "GTA San Andreas.app isn't installed: build it with MacAndreas. The native game can't join servers yet anyway, so joins play through CrossOver.",
+              })
+            : t("native_cant_join_no_mp", {
+                defaultValue:
+                  "The native game can't join servers yet, so joins play through CrossOver.",
+              }),
+          notReady === "no_crossover"
+            ? t("native_cant_join_need_crossover", {
+                defaultValue:
+                  "CrossOver isn't installed. Install CrossOver, then GTA San Andreas in a bottle; the launcher finds it there.",
+              })
+            : t("native_cant_join_need_bottle", {
+                defaultValue:
+                  "CrossOver has no bottle with GTA San Andreas. Install the game in a bottle, or pick its gta-sa.exe with Browse.",
+              }),
+        ].join("\n\n"),
+        boxWidth: 460,
+        buttonWidth: 150,
+        onClose: backToPrompt,
+        buttons:
+          notReady === "no_crossover"
+            ? [
+                {
+                  title: t("settings_get_crossover", {
+                    defaultValue: "Get CrossOver",
+                  }),
+                  onPress: () => shell.open(CROSSOVER_URL),
+                },
+                { title: t("close"), onPress: backToPrompt },
+              ]
+            : [
+                {
+                  title: t("browse"),
+                  onPress: async () => {
+                    const dir = await locateGameExeDir();
+                    if (dir) startGame(server, nickname, dir, password, versionOverride);
+                    else backToPrompt();
+                  },
+                },
+                { title: t("close"), onPress: backToPrompt },
+              ],
+      });
+      return;
+    }
+    if (await invoke<boolean>("take_native_fallback_notice").catch(() => false)) {
+      showMessageBox({
+        title: t("native_fallback_title", {
+          defaultValue: "Playing through CrossOver",
+        }),
+        description: [
+          t("native_fallback_desc", {
+            defaultValue:
+              "The native game can't join servers yet: playing through CrossOver.",
+          }),
+          plan?.fallback === "no_app"
+            ? t("native_fallback_no_app", {
+                defaultValue:
+                  "(GTA San Andreas.app isn't installed: build it with MacAndreas.)",
+              })
+            : t("native_fallback_later", {
+                defaultValue:
+                  "Once MacAndreas builds a game that can join servers, the launcher uses it.",
+              }),
+        ].join("\n\n"),
+        boxWidth: 420,
+        onClose: backToPrompt,
+        buttons: [
+          {
+            title: "OK",
+            // After the box's close animation (300 ms): a box the CrossOver
+            // path opens sooner would be hidden along with this one.
+            onPress: () =>
+              setTimeout(
+                () =>
+                  startGame(server, nickname, gtasaPath, password, versionOverride),
+                400
+              ),
+          },
+          { title: t("cancel"), onPress: backToPrompt },
+        ],
+      });
+      return;
+    }
   }
 
   if (!gtasaPath) {
@@ -552,7 +803,7 @@ export const startGame = async (
       // a retry was started (so the caller stops handling this attempt), false
       // if the retry budget is spent.
       const retryAudioCrash = (): boolean => {
-        // Settings → Advanced → Auto-retry after a crash.
+        // Settings → CrossOver → Auto-retry after a crash.
         if (!useSettings.getState().autoRetry) return false;
         if (audioRetries >= MAX_AUDIO_RETRIES) return false;
         audioRetries += 1;
@@ -649,8 +900,8 @@ export const startGame = async (
                   t("game_crashed_on_start_title", { defaultValue: "The game closed while opening" }),
                   t("game_crashed_on_start_description", {
                     defaultValue: useSettings.getState().autoRetry
-                      ? "It crashed on each of 3 automatic retries. Try again, or turn on Debug logging (Settings → Beta) and send the log."
-                      : "It crashed while starting. Auto-retry after a crash is off (Settings → Advanced).",
+                      ? "It crashed on each of 3 automatic retries. Try again, or turn on Debug logging (Settings → General) and send the log."
+                      : "It crashed while starting. Auto-retry after a crash is off (Settings → CrossOver).",
                   })
                 );
               }

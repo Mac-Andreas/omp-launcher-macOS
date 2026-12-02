@@ -7,7 +7,13 @@ import { SAMPDLLVersions } from "../utils/types";
 
 const MAX_RECENT_NICKNAMES = 5;
 
+// Settings → General → Game. "native": GTA San Andreas.app as MacAndreas
+// builds it (the default); a join plays through CrossOver until that app can
+// join servers. "crossover": the game in a CrossOver bottle.
+export type GameChoice = "native" | "crossover";
+
 interface SettingsPersistentState {
+  game: GameChoice;
   nickName: string;
   gtasaPath: string;
   customGameExe: string;
@@ -42,7 +48,7 @@ interface SettingsPersistentState {
   // game skips the exclusive-fullscreen D3D mode-set that is unstable under
   // CrossOver. On by default.
   windowedMode: boolean;
-  // Auto-retry after a crash (Settings → Advanced): when the game dies while
+  // Auto-retry after a crash (Settings → CrossOver): when the game dies while
   // it's starting - on macOS that's usually CrossOver's intermittent CoreAudio
   // abort - open it again, up to three times, saying so on the launch screen.
   // On by default; off shows the failure instead.
@@ -56,6 +62,7 @@ interface SettingsPersistentState {
   // moved to opt-out. No longer gates sending.
   telemetryConsentVersion: string;
   recentNicknames: string[];
+  setGame: (game: GameChoice) => void;
   setNickName: (name: string) => void;
   addRecentNickname: (name: string) => void;
   setGTASAPath: (path: string) => void;
@@ -81,6 +88,7 @@ const emitWithDelay = (event: string, payload: any) =>
 const useSettings = create<SettingsPersistentState>()(
   persist(
     (set) => ({
+      game: "native",
       nickName: "",
       gtasaPath: "",
       customGameExe: "",
@@ -99,6 +107,7 @@ const useSettings = create<SettingsPersistentState>()(
       telemetryEnabled: true,
       telemetryConsentVersion: "",
       recentNicknames: [],
+      setGame: (game) => set({ game }),
       setNickName: (name) =>
         set(() => {
           emitWithDelay("setNickName", name);
@@ -136,6 +145,14 @@ const useSettings = create<SettingsPersistentState>()(
     {
       name: "settings-storage",
       storage: createJSONStorage(() => stateStorage),
+      // 1: the Game choice. Everyone starts on Native (CrossOver is a click
+      // away in Settings → General).
+      version: 1,
+      migrate: (persisted, version) => {
+        const state = (persisted ?? {}) as Partial<SettingsPersistentState>;
+        if (version < 1) state.game = "native";
+        return state as SettingsPersistentState;
+      },
     }
   )
 );

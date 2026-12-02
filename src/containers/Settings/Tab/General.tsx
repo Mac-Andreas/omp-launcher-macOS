@@ -3,6 +3,7 @@ import { t } from "i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
@@ -15,7 +16,7 @@ import { images } from "../../../constants/images";
 import { useAppState } from "../../../states/app";
 import { useGameLaunch } from "../../../states/gameLaunch";
 import { useMessageBox } from "../../../states/messageModal";
-import { useSettings } from "../../../states/settings";
+import { GameChoice, useSettings } from "../../../states/settings";
 import { ThemeColors } from "../../../constants/theme";
 import { useTheme } from "../../../states/theme";
 import {
@@ -36,28 +37,22 @@ import {
 import { sc } from "../../../utils/sizeScaler";
 import { stateStorage } from "../../../utils/stateStorage";
 import { SAMPDLLVersions } from "../../../utils/types";
+import {
+  dotColor,
+  MacosHealth,
+  NativeGame,
+  STATUS_GREEN,
+  STATUS_ORANGE,
+  tileStyleDefs,
+  ToggleRow,
+} from "./shared";
 
 type DetectedVersion = Awaited<ReturnType<typeof detectInstalledSampVersion>>;
 
-interface MacosHealth {
-  crossover: boolean;
-  game_exe: boolean;
-  rockstar_launcher: boolean;
-  game_path: string;
-  bottle: string;
-}
-
-const CROSSOVER_URL = "https://www.codeweavers.com/crossover";
 const DONE_DISPLAY_MS = 3000;
 // How long the Re-check result stays up; the button is unclickable meanwhile
 // so it can't be spammed.
 const RECHECK_COOLDOWN_MS = 5000;
-
-const STATUS_GREEN = "#3FB950";
-const STATUS_ORANGE = "#E8912B";
-// Shared height for the tile-header controls: status pills, Show in Finder,
-// Get CrossOver and Re-check.
-const CHIP_HEIGHT = sc(30);
 
 type RecheckPhase = "idle" | "checking" | "result";
 
@@ -128,18 +123,31 @@ const BetaInfoButton = ({ theme }: { theme: ThemeColors }) => {
   );
 };
 
-const Overview = () => {
+// Settings → General: which game plays (Native, the default, or CrossOver),
+// the native game's status, the SA-MP version, debug logging, launcher reset
+// and version info. CrossOver's own status and switches are in the CrossOver
+// tab, shown when CrossOver is the game.
+const General = () => {
   const { theme } = useTheme();
-  const { bottleName, setBottleName, sampVersion, setSampVersion } =
-    useSettings();
+  const {
+    bottleName,
+    sampVersion,
+    setSampVersion,
+    game,
+    setGame,
+    gtasaPath,
+    debugMode,
+    setDebugMode,
+    debugDetailed,
+    setDebugDetailed,
+  } = useSettings();
   const { showMessageBox } = useMessageBox();
   const { updateInfo, nativeAppVersion, upstreamLauncherVersion } =
     useAppState();
   const sampInstalling = useGameLaunch((s) => s.sampInstalling);
 
   const [health, setHealth] = useState<MacosHealth | undefined>(undefined);
-  const [bottles, setBottles] = useState<string[]>([]);
-  const [autoBottle, setAutoBottle] = useState("");
+  const [native, setNative] = useState<NativeGame | undefined>(undefined);
   const [sampDetected, setSampDetected] = useState<DetectedVersion | undefined>(
     undefined
   );
@@ -154,7 +162,10 @@ const Overview = () => {
   );
 
   const refresh = useCallback(() => {
-    return invoke<MacosHealth>("get_macos_health", { bottleName })
+    const nativeCheck = invoke<NativeGame>("get_native_game")
+      .then(setNative)
+      .catch(() => setNative(undefined));
+    const bottleCheck = invoke<MacosHealth>("get_macos_health", { bottleName })
       .then(async (h) => {
         setHealth(h);
         if (h.game_exe && h.game_path) {
@@ -171,6 +182,7 @@ const Overview = () => {
         setHealth(undefined);
         setSampDetected(undefined);
       });
+    return Promise.all([nativeCheck, bottleCheck]);
   }, [bottleName]);
 
   useEffect(() => {
@@ -189,15 +201,6 @@ const Overview = () => {
       setSampVersion(LATEST_SAMP_VERSION);
     }
   }, [sampVersion, sampDetected, setSampVersion]);
-
-  useEffect(() => {
-    invoke<string[]>("list_bottles")
-      .then(setBottles)
-      .catch(() => setBottles([]));
-    invoke<MacosHealth>("get_macos_health", { bottleName: "" })
-      .then((h) => setAutoBottle(h.bottle))
-      .catch(() => setAutoBottle(""));
-  }, []);
 
   useEffect(
     () => () => {
@@ -221,19 +224,10 @@ const Overview = () => {
     );
   };
 
-  const crossoverOk = !!health?.crossover;
+  const isNative = game !== "crossover";
   const gamePath = health?.game_exe ? health.game_path || "" : "";
-  const activeBottle = bottleName || health?.bottle || "";
-  const bottleOk = crossoverOk && !!gamePath;
   const installed =
     sampDetected !== undefined && sampDetected !== "none";
-
-  const autoLabel = autoBottle
-    ? `${t("settings_bottle_auto_short", { defaultValue: "Auto" })} · ${autoBottle}`
-    : t("settings_bottle_auto_detect");
-  const visibleBottles = bottles.filter(
-    (b) => b !== autoBottle || b === bottleName
-  );
 
   const updateAvailable =
     updateInfo &&
@@ -245,21 +239,31 @@ const Overview = () => {
   const isBetaBuild = !!armBuildTag && armBuildTag.includes("beta");
   const upstreamVersion = upstreamLauncherVersion || "—";
 
-  const openBottleInFinder = async () => {
-    if (!activeBottle) return;
-    try {
-      const home = await path.homeDir();
-      await invoke("open_in_finder", {
-        path: `${home}Library/Application Support/CrossOver/Bottles/${activeBottle}`,
-      });
-    } catch (error) {
+  const nativeLabel = t("settings_game_native", {
+    defaultValue: "Native (default)",
+  });
+  const crossoverLabel = t("settings_game_crossover", {
+    defaultValue: "CrossOver",
+  });
+
+  // Debug logs: the native game's (MacAndreas logs it) once it joins servers
+  // itself, otherwise the CrossOver launch's <game>/omp-logs.
+  const nativeJoins = isNative && !!native?.multiplayer;
+  const revealLogs = async () => {
+    const logs = nativeJoins
+      ? `${await path.homeDir()}Library/Logs/MacAndreas`
+      : `${gtasaPath}/omp-logs`;
+    invoke("open_in_finder", { path: logs }).catch(() =>
       showMessageBox({
-        title: t("settings_open_bottle_in_finder"),
-        description: String(error),
-        boxWidth: 420,
+        title: t("settings_debug_no_logs_title", { defaultValue: "No logs yet" }),
+        description: t("settings_debug_no_logs_desc", {
+          defaultValue:
+            "Enable debug logging and launch the game once to generate logs.",
+        }),
+        boxWidth: 380,
         buttons: [{ title: t("close"), onPress: () => {} }],
-      });
-    }
+      })
+    );
   };
 
   const finishInstall = () => {
@@ -590,8 +594,99 @@ const Overview = () => {
     );
   };
 
-  const dotColor = (ok: boolean, pending: boolean) =>
-    pending ? "#888" : ok ? STATUS_GREEN : STATUS_ORANGE;
+  // One line of the native game's status: a label (optional), a green/orange
+  // dot, a value.
+  const statusRow = (label: string, value: string, ok: boolean) => (
+    <View key={label || value} style={styles.nativeRow}>
+      {!!label && (
+        <Text
+          size={1}
+          color={`${theme.textPrimary}88`}
+          style={styles.nativeLabel}
+        >
+          {label}
+        </Text>
+      )}
+      <View
+        style={[
+          styles.miniDot,
+          { backgroundColor: ok ? STATUS_GREEN : STATUS_ORANGE },
+        ]}
+      />
+      <Text
+        size={1}
+        color={theme.textPrimary}
+        style={styles.nativeValue}
+        numberOfLines={1}
+        selectable
+      >
+        {value}
+      </Text>
+    </View>
+  );
+
+  const renderNativeStatus = () => {
+    if (native === undefined) return null;
+    if (!native.found) {
+      return (
+        <View style={styles.nativeRows}>
+          {statusRow(
+            "",
+            t("settings_native_not_found", {
+              defaultValue: "Not found: build it with MacAndreas",
+            }),
+            false
+          )}
+        </View>
+      );
+    }
+    const stamp = native.stamp;
+    let madeBy = t("settings_native_not_macandreas", {
+      defaultValue: "Not made by MacAndreas",
+    });
+    if (stamp) {
+      const version = stamp.macandreas
+        ? `MacAndreas ${stamp.macandreas}`
+        : stamp.built_with
+        ? `MacAndreas (build ${stamp.built_with})`
+        : "MacAndreas";
+      const made = new Date(stamp.made);
+      madeBy = stamp.made
+        ? `${version} · ${
+            isNaN(made.getTime())
+              ? stamp.made
+              : made.toLocaleDateString(undefined, {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                })
+          }`
+        : version;
+    }
+    return (
+      <View style={styles.nativeRows}>
+        {statusRow(
+          t("settings_native_found", { defaultValue: "Found" }),
+          native.path,
+          true
+        )}
+        {statusRow(
+          t("settings_native_made_by", { defaultValue: "Made by" }),
+          madeBy,
+          !!stamp
+        )}
+        {statusRow(
+          t("settings_native_multiplayer", { defaultValue: "Multiplayer" }),
+          native.multiplayer
+            ? t("settings_native_mp_ready", { defaultValue: "Ready" })
+            : t("settings_native_mp_not_yet", {
+                defaultValue: "Not yet (plays through CrossOver)",
+              }),
+          native.multiplayer
+        )}
+      </View>
+    );
+  };
 
   const sampMeta = (() => {
     const installedSamp =
@@ -616,68 +711,7 @@ const Overview = () => {
         {renderRecheckButton()}
       </View>
       <View style={styles.tiles}>
-        {/* ── CrossOver ───────────────────────────────────────────── */}
-        <View
-          style={[
-            styles.tile,
-            {
-              borderColor: `${theme.textPrimary}14`,
-              backgroundColor: theme.itemBackgroundColor,
-              zIndex: 10,
-            },
-          ]}
-        >
-          <View style={styles.tileHead}>
-            <View style={styles.tileHeadLeft}>
-              <View
-                style={[
-                  styles.dot,
-                  { backgroundColor: dotColor(crossoverOk, health === undefined) },
-                ]}
-              />
-              <Text semibold size={2} color={theme.textPrimary}>
-                {t("settings_status_crossover", { defaultValue: "CrossOver" })}
-              </Text>
-            </View>
-            {crossoverOk ? (
-              <View
-                style={[
-                  styles.pill,
-                  { backgroundColor: "#3FB9501F", borderColor: "#3FB95066" },
-                ]}
-              >
-                <Text size={1} semibold color="#3FB950">
-                  {t("settings_status_crossover_detected", {
-                    defaultValue: "Detected",
-                  })}
-                </Text>
-              </View>
-            ) : (
-              <TouchableOpacity
-                onPress={() => shell.open(CROSSOVER_URL)}
-                style={[
-                  styles.actionButton,
-                  { backgroundColor: "#E8912B1F", borderColor: "#E8912B66" },
-                ]}
-              >
-                <Text size={1} semibold color="#E8912B">
-                  {t("settings_get_crossover", {
-                    defaultValue: "Get CrossOver",
-                  })}
-                </Text>
-                <Icon
-                  svg
-                  image={images.icons.external}
-                  size={sc(10)}
-                  color="#E8912B"
-                />
-              </TouchableOpacity>
-            )}
-          </View>
-          <View style={styles.tileSpacer} />
-        </View>
-
-        {/* ── Bottle ──────────────────────────────────────────────── */}
+        {/* ── Game ────────────────────────────────────────────────── */}
         <View
           style={[
             styles.tile,
@@ -693,94 +727,47 @@ const Overview = () => {
               <View
                 style={[
                   styles.dot,
-                  { backgroundColor: dotColor(bottleOk, health === undefined) },
+                  {
+                    backgroundColor: isNative
+                      ? dotColor(
+                          !!native?.found && !!native.multiplayer,
+                          native === undefined
+                        )
+                      : dotColor(
+                          !!health?.crossover && !!gamePath,
+                          health === undefined
+                        ),
+                  },
                 ]}
               />
               <Text semibold size={2} color={theme.textPrimary}>
-                {t("settings_status_bottle", { defaultValue: "Bottle" })}
+                {t("settings_game_title", { defaultValue: "Game" })}
               </Text>
             </View>
-            {crossoverOk && (
-              <View style={styles.tileHeadRight}>
-                <TouchableOpacity
-                  disabled={!activeBottle}
-                  onPress={openBottleInFinder}
-                  style={[
-                    styles.finderButton,
-                    {
-                      backgroundColor: activeBottle
-                        ? `${theme.primary}1F`
-                        : `${theme.textPrimary}10`,
-                      borderColor: activeBottle
-                        ? `${theme.primary}66`
-                        : `${theme.textPrimary}22`,
-                      opacity: activeBottle ? 1 : 0.6,
-                    },
-                  ]}
-                >
-                  <Text
-                    size={1}
-                    semibold
-                    color={activeBottle ? theme.primary : `${theme.textPrimary}88`}
-                    numberOfLines={1}
-                  >
-                    {t("settings_show_in_finder", {
-                      defaultValue: "Show in Finder",
-                    })}
-                  </Text>
-                </TouchableOpacity>
-                <View
-                  style={[
-                    styles.pill,
-                    gamePath
-                      ? { backgroundColor: "#3FB9501F", borderColor: "#3FB95066" }
-                      : { backgroundColor: "#E8912B1F", borderColor: "#E8912B66" },
-                  ]}
-                >
-                  <Text
-                    size={1}
-                    semibold
-                    color={gamePath ? "#3FB950" : "#E8912B"}
-                    numberOfLines={1}
-                  >
-                    {gamePath
-                      ? health?.rockstar_launcher
-                        ? t("settings_status_rgl_detected", {
-                            defaultValue: "Rockstar Launcher detected",
-                          })
-                        : t("settings_status_game_detected", {
-                            defaultValue: "GTA: SA detected",
-                          })
-                      : t("settings_status_game_not_found", {
-                          defaultValue: "Game not found",
-                        })}
-                  </Text>
-                </View>
-              </View>
-            )}
+            <View style={styles.gameDropdown}>
+              <ThemedDropdown
+                value={isNative ? nativeLabel : crossoverLabel}
+                items={[nativeLabel, crossoverLabel]}
+                onChange={(v) =>
+                  setGame((v === crossoverLabel ? "crossover" : "native") as GameChoice)
+                }
+              />
+            </View>
           </View>
-          {!crossoverOk && (
+          {isNative ? (
+            renderNativeStatus()
+          ) : (
             <Text
               size={1}
               color={`${theme.textPrimary}88`}
               numberOfLines={2}
-              selectable
               style={styles.tileSub}
             >
-              {t("settings_bottle_need_crossover", {
-                defaultValue: "Install CrossOver first.",
+              {t("settings_game_crossover_help", {
+                defaultValue:
+                  "GTA San Andreas in a CrossOver bottle (Wine). Its status and settings are in the CrossOver tab.",
               })}
             </Text>
-          )}
-          {crossoverOk && (
-            <View style={styles.tileBottom}>
-              <ThemedDropdown
-                value={bottleName.length === 0 ? autoLabel : bottleName}
-                items={[autoLabel, ...visibleBottles]}
-                onChange={(v) => setBottleName(v === autoLabel ? "" : v)}
-                maxVisibleItems={4}
-              />
-            </View>
           )}
         </View>
 
@@ -803,7 +790,7 @@ const Overview = () => {
                   {
                     backgroundColor: dotColor(
                       installed,
-                      sampDetected === undefined
+                      sampDetected === undefined || (isNative && !gamePath)
                     ),
                   },
                 ]}
@@ -826,7 +813,7 @@ const Overview = () => {
                   })}
                 </Text>
               </View>
-            ) : sampDetected !== undefined ? (
+            ) : sampDetected !== undefined && !(isNative && !gamePath) ? (
               <View
                 style={[
                   styles.pill,
@@ -841,7 +828,7 @@ const Overview = () => {
               </View>
             ) : null}
           </View>
-          {!installed && !gamePath && (
+          {!installed && !gamePath && !isNative && (
             <Text
               size={1}
               color={`${theme.textPrimary}88`}
@@ -853,7 +840,7 @@ const Overview = () => {
               })}
             </Text>
           )}
-          {gamePath && (
+          {(!!gamePath || isNative) && (
             <View style={[styles.tileBottom, styles.tileBottomRow]}>
               <View style={styles.tileBottomDropdown}>
                 <ThemedDropdown
@@ -870,7 +857,7 @@ const Overview = () => {
                   maxVisibleItems={5}
                 />
               </View>
-              {installed && (
+              {!!gamePath && installed && (
                 <TouchableOpacity
                   disabled={clearingCache}
                   onPress={handleClearCache}
@@ -900,8 +887,79 @@ const Overview = () => {
                   </View>
                 </TouchableOpacity>
               )}
-              {renderSampAction()}
+              {!!gamePath && renderSampAction()}
             </View>
+          )}
+        </View>
+
+        {/* ── Debug ───────────────────────────────────────────────── */}
+        <View
+          style={[
+            styles.tile,
+            styles.debugTile,
+            {
+              borderColor: `${theme.textPrimary}14`,
+              backgroundColor: theme.itemBackgroundColor,
+            },
+          ]}
+        >
+          <ToggleRow
+            label={t("settings_debug_label", { defaultValue: "Debug logging" })}
+            help={
+              isNative
+                ? t("settings_debug_help_native", {
+                    defaultValue:
+                      "Starts the native game with -debug. Joins that play through CrossOver log to <game>/omp-logs/, one file per session.",
+                  })
+                : t("settings_debug_help", {
+                    defaultValue:
+                      "Logs each launch to <game>/omp-logs/, one file per session.",
+                  })
+            }
+            value={debugMode}
+            onChange={setDebugMode}
+            trailing={
+              debugMode && (nativeJoins || gtasaPath) ? (
+                <Pressable
+                  onPress={revealLogs}
+                  style={({ hovered }: any) => [
+                    styles.showLogsBtn,
+                    {
+                      borderColor: `${theme.primary}55`,
+                      backgroundColor: hovered
+                        ? `${theme.primary}22`
+                        : `${theme.primary}12`,
+                    },
+                  ]}
+                >
+                  <Text size={1} semibold color={theme.primary}>
+                    {t("settings_debug_show_logs", {
+                      defaultValue: "Show logs",
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null
+            }
+          />
+          {debugMode && (
+            <ToggleRow
+              nested
+              label={
+                isNative
+                  ? t("settings_debug_detailed_label_crossover", {
+                      defaultValue: "Detailed debug (CrossOver only)",
+                    })
+                  : t("settings_debug_detailed_label", {
+                      defaultValue: "Detailed debug",
+                    })
+              }
+              help={t("settings_debug_detailed_help", {
+                defaultValue:
+                  "Traces everything — large files, slower game. For hard crashes only.",
+              })}
+              value={debugDetailed}
+              onChange={setDebugDetailed}
+            />
           )}
         </View>
 
@@ -1103,33 +1161,45 @@ const Overview = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    paddingHorizontal: sc(14),
-    paddingVertical: sc(12),
-    gap: sc(8),
+  ...tileStyleDefs,
+  // The Game dropdown in the Game tile's header.
+  gameDropdown: {
+    width: sc(200),
   },
-  sectionHeaderRow: {
+  nativeRows: {
+    marginTop: sc(8),
+    gap: sc(5),
+  },
+  nativeRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: sc(7),
   },
-  sectionSub: {
-    marginBottom: sc(2),
+  nativeLabel: {
+    width: sc(84),
   },
-  // Re-check button / result. Same box as the status pills and Show in Finder.
-  statusChip: {
-    height: CHIP_HEIGHT,
+  nativeValue: {
+    flex: 1,
+    minWidth: 0,
+  },
+  miniDot: {
+    width: sc(6),
+    height: sc(6),
+    borderRadius: sc(3),
+  },
+  debugTile: {
+    gap: sc(8),
+  },
+  showLogsBtn: {
+    paddingVertical: sc(4),
     paddingHorizontal: sc(10),
     borderRadius: sc(6),
     borderWidth: 1,
-    justifyContent: "center",
-    alignItems: "center",
     // @ts-ignore
     cursor: "pointer",
   },
-  chipRow: {
-    flexDirection: "row",
-    gap: sc(6),
+  sectionSub: {
+    marginBottom: sc(2),
   },
   helpMarker: {
     width: sc(16),
@@ -1138,45 +1208,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-  },
-  tiles: {
-    flexDirection: "column",
-    gap: sc(8),
-    zIndex: 100,
-  },
-  tile: {
-    borderRadius: sc(10),
-    borderWidth: 1,
-    padding: sc(10),
-  },
-  tileHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: sc(6),
-  },
-  tileHeadLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sc(7),
-    flexShrink: 1,
-  },
-  dot: {
-    width: sc(8),
-    height: sc(8),
-    borderRadius: sc(4),
-  },
-  tileSpacer: {
-    flex: 1,
-  },
-  tileSub: {
-    flex: 1,
-    marginTop: sc(8),
-    lineHeight: sc(15),
-  },
-  tileBottom: {
-    marginTop: sc(8),
-    zIndex: 40,
   },
   tileBottomRow: {
     flexDirection: "row",
@@ -1194,41 +1225,6 @@ const styles = StyleSheet.create({
   resetSub: {
     marginTop: sc(4),
     lineHeight: sc(15),
-  },
-  tileHeadRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sc(6),
-    flexShrink: 1,
-  },
-  finderButton: {
-    height: CHIP_HEIGHT,
-    paddingHorizontal: sc(10),
-    borderRadius: sc(6),
-    borderWidth: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    // @ts-ignore
-    cursor: "pointer",
-  },
-  // Status pills match the Show in Finder button: same height and radius.
-  pill: {
-    height: CHIP_HEIGHT,
-    paddingHorizontal: sc(10),
-    borderRadius: sc(6),
-    borderWidth: 1,
-    justifyContent: "center",
-  },
-  actionButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sc(5),
-    height: CHIP_HEIGHT,
-    paddingHorizontal: sc(10),
-    borderRadius: sc(6),
-    borderWidth: 1,
-    // @ts-ignore
-    cursor: "pointer",
   },
   sampButton: {
     height: sc(34),
@@ -1311,4 +1307,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default Overview;
+export default General;

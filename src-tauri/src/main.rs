@@ -10,6 +10,7 @@ mod errors;
 mod helpers;
 mod injector;
 mod ipc;
+mod native;
 mod query;
 mod samp;
 mod validation;
@@ -312,6 +313,10 @@ async fn run_tauri_app() -> Result<()> {
             commands::clear_samp_user_cache,
             commands::set_traffic_lights,
             commands::realign_traffic_lights,
+            native::get_native_game,
+            native::plan_game_launch,
+            native::take_native_fallback_notice,
+            native::launch_native,
             query::query_server,
             ipc::send_message_to_game
         ])
