@@ -4,7 +4,6 @@ import { t } from "i18next";
 import {
   appWindow,
   LogicalPosition,
-  LogicalSize,
   type PhysicalSize,
 } from "@tauri-apps/api/window";
 import {
@@ -14,12 +13,10 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
 import { StyleSheet, View } from "react-native";
 import { DEBUG_MODE, IN_GAME, IN_GAME_PROCESS_ID } from "./constants/app";
 import LaunchOverlay from "./containers/LaunchOverlay";
-import LoadingScreen from "./containers/LoadingScreen";
 import { useIsWine, useWineCursorReset } from "./hooks/wine";
 import WindowTitleBar from "./containers/WindowTitleBar";
 import { changeLanguage } from "./locales";
@@ -41,8 +38,10 @@ import {
   fetchUpdateInfo,
   generateLanguageFilters,
 } from "./utils/helpers";
+import { Log } from "./utils/logger";
 import PerformanceMonitor from "./utils/performance";
 import { PING_TIMEOUT_VALUE } from "./utils/query";
+import { ensureResources } from "./utils/resources";
 import { sc } from "./utils/sizeScaler";
 import {
   telemetrySessionStart,
@@ -50,9 +49,6 @@ import {
   telemetryDailyTick,
   telemetryReportListSize,
 } from "./utils/telemetry";
-
-const LOADING_WINDOW_SIZE = new LogicalSize(250, 300);
-const DEFAULT_WINDOW_SIZE = new LogicalSize(1000, 700);
 
 // Lazy load heavy components for better initial load time
 const MainView = lazy(() => import("./containers/MainBody"));
@@ -71,13 +67,11 @@ const SettingsModal = lazy(() => import("./containers/Settings"));
 const FeedbackPrompt = lazy(() => import("./containers/FeedbackPrompt"));
 
 const App = memo(() => {
-  const [loading, setLoading] = useState(!IN_GAME);
   const isWine = useIsWine();
   useWineCursorReset(isWine && !IN_GAME);
   const { theme } = useTheme();
   const { language } = useGenericPersistentState();
   const windowSize = useRef<PhysicalSize>();
-  const mainWindowSize = useRef<LogicalSize>();
   const processCheckInterval = useRef<NodeJS.Timeout>();
 
   const windowResizeListener = useCallback(
@@ -104,52 +98,23 @@ const App = memo(() => {
     []
   );
 
+  // The window opens straight into the launcher: Rust shows it centred at its
+  // configured size with the traffic lights (src-tauri/src/main.rs), and
+  // nothing here waits before the UI renders. The game files, the server
+  // list, the language filters and the update check all load in the
+  // background, in parallel; each part of the UI shows its own loading state.
   const initializeApp = useCallback(async () => {
     const endTimer = PerformanceMonitor.time("app-initialization");
 
     try {
-      const [innerSize, scaleFactor] = await Promise.all([
-        appWindow.innerSize(),
-        appWindow.scaleFactor(),
-      ]);
-
-      mainWindowSize.current = innerSize.toLogical(scaleFactor);
-
-      // If the window is already at the loading size (e.g. after a reload),
-      // do not capture it as the main window size.
-      if (
-        mainWindowSize.current.width === LOADING_WINDOW_SIZE.width &&
-        mainWindowSize.current.height === LOADING_WINDOW_SIZE.height
-      ) {
-        mainWindowSize.current = DEFAULT_WINDOW_SIZE;
-      }
-
-      // Set window attributes for loading screen. Decorations stay ON the
-      // whole time — toggling them at runtime drops the native Overlay
-      // titlebar style and leaves a doubled-up standard titlebar.
-      // Rust hides the traffic lights in setup() for first launch, but a
-      // webview reload (e.g. Danger Zone → Reset) re-runs JS without
-      // re-running setup, so re-hide them here too.
-      //
-      // Rust centers the window at its full 1000x700 frame before showing it,
-      // but here we shrink it to the small splash size. center() must run
-      // AFTER the resize settles, not alongside it — on macOS Tauri 1.x a
-      // concurrent center() reads the pre-resize frame and leaves the splash
-      // anchored at the old top-left (off-centre). Same hazard the main-window
-      // open path guards against below.
-      await Promise.all([
-        appWindow.setSize(LOADING_WINDOW_SIZE),
-        appWindow.setResizable(false),
-        invoke("set_traffic_lights", { visible: false }),
-      ]);
-      await appWindow.center();
-      requestAnimationFrame(() => {
-        appWindow.center();
-      });
-
-      // Under Wine the window starts hidden (src-tauri/src/main.rs)
-      if (!IN_GAME && !(await appWindow.isVisible())) {
-        await appWindow.show();
+      if (!IN_GAME) {
+        // A webview reload (e.g. Settings → Reset) keeps the window as it is;
+        // the lights are already showing, this just re-applies their nudge.
+        invoke("set_traffic_lights", { visible: true }).catch(() => {});
+        // Under Wine the window starts hidden (src-tauri/src/main.rs).
+        if (!(await appWindow.isVisible())) {
+          await appWindow.show();
+        }
       }
 
       // Reset favorite server list outdated cached data
@@ -167,6 +132,7 @@ const App = memo(() => {
       }
 
       await Promise.all([
+        ...(IN_GAME ? [] : [ensureResources()]),
         fetchServers(),
         generateLanguageFilters(),
         ...(IN_GAME ? [] : [fetchUpdateInfo()]),
@@ -179,6 +145,15 @@ const App = memo(() => {
   useEffect(() => {
     changeLanguage(language as any);
   }, [language]);
+
+  // Startup timing: logged once the main window's UI has painted (the log's
+  // timestamps count from the launcher's start).
+  useEffect(() => {
+    if (IN_GAME) return;
+    requestAnimationFrame(() =>
+      setTimeout(() => Log.info("[startup] main window painted"), 0)
+    );
+  }, []);
 
   // Check once on launch whether the server has an active feedback campaign
   // for this build. Nothing feedback-related renders until this resolves with
@@ -209,29 +184,7 @@ const App = memo(() => {
   }, []);
 
   useEffect(() => {
-    if (!loading) {
-      const targetSize = mainWindowSize.current || DEFAULT_WINDOW_SIZE;
-
-      // macOS Tauri 1.x: center() before the resize has settled lands the
-      // window in the previous (loading-screen) frame, leaving the real frame
-      // hanging off the top edge. Sequence: set resizable -> resize -> center
-      // -> nudge again on the next paint to catch the post-resize position.
-      (async () => {
-        await appWindow.setResizable(true);
-        await appWindow.setSize(targetSize);
-        if (!IN_GAME) {
-          await invoke("set_traffic_lights", { visible: true });
-          await appWindow.center();
-          requestAnimationFrame(() => {
-            appWindow.center();
-          });
-        }
-      })();
-    }
-  }, [loading]);
-
-  useEffect(() => {
-    if (loading || IN_GAME) return;
+    if (IN_GAME) return;
 
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -309,7 +262,7 @@ const App = memo(() => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [loading]);
+  }, []);
 
   useEffect(() => {
     let killResizeListener: (() => void) | null = null;
@@ -386,12 +339,6 @@ const App = memo(() => {
     };
   }, [windowResizeListener, initializeApp]);
 
-  const handleLoadingEnd = useCallback(async () => {
-    const endTimer = PerformanceMonitor.time("loading-end");
-    setLoading(false);
-    endTimer();
-  }, []);
-
   const appStyle = useMemo(() => styles.app, []);
 
   const appViewStyle = useMemo(
@@ -407,10 +354,6 @@ const App = memo(() => {
     ],
     [theme.secondary]
   );
-
-  if (loading) {
-    return <LoadingScreen onEnd={handleLoadingEnd} />;
-  }
 
   return (
     <View style={appStyle} key={language}>

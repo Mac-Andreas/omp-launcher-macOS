@@ -1,5 +1,4 @@
 export const images = {
-  logoDark: "logo-dark-trans.svg",
   icons: {
     settings: "icons/settings.svg",
     info: "icons/info.png",
@@ -58,5 +57,9 @@ export const images = {
     discord: "icons/discord.svg",
     warning: "icons/warning.svg",
     bottle: "icons/bottle.svg",
+    // The CrossOver tab's icon when CrossOver's own can't be read (it isn't
+    // installed): its mark, in the other tab icons' line style.
+    crossover: "icons/crossover.svg",
+    wrench: "icons/wrench.svg",
   },
 };

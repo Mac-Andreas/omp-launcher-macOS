@@ -12,6 +12,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColorValue, Pressable, StyleSheet, TouchableOpacity, View } from "react-native";
 import Icon from "../components/Icon";
+import ResourceStatus from "../components/ResourceStatus";
 import Text from "../components/Text";
 import { IN_GAME, IN_GAME_PROCESS_ID } from "../constants/app";
 import { images } from "../constants/images";
@@ -493,6 +494,8 @@ const WindowTitleBar = memo(() => {
             </TouchableOpacity>
           </View>
         )}
+        {/* The game files' download (first start) or its failure + Retry. */}
+        {!IN_GAME && <ResourceStatus />}
         {/* Feedback button — hidden during gameplay, only rendered when the
             server has an active campaign for this build. No campaign ⇒ no
             button (and no empty popup is ever shown). */}

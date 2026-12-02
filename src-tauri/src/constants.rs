@@ -47,11 +47,36 @@ pub const OMP_CLIENT_DLL: &str = "omp-client.dll";
 #[cfg(not(target_os = "windows"))]
 pub const OMP_WINE_INJECTOR_EXE: &str = "omp-injector.exe";
 
-// On macOS the game runs inside a CrossOver/Wine bottle. The Rockstar
-// re-release ships as "gta-sa.exe"; the SA-MP-compatible 1.0 downgrade is
-// "gta_sa.exe". Detection/launch tries customGameExe, then these in order.
+// On macOS the game runs inside a CrossOver/Wine bottle. Steam's copy ships
+// as "gta-sa.exe"; 1.0 US (what SA-MP needs, and what a downgrade makes) and
+// the Rockstar Games Launcher's copy are "gta_sa.exe". Detection/launch tries
+// customGameExe, then GTA_SA_EXECUTABLES in order (samp::game_exe_in).
 #[cfg(not(target_os = "windows"))]
 pub const GTA_SA_EXECUTABLE_ALT: &str = "gta-sa.exe";
+#[cfg(not(target_os = "windows"))]
+pub const GTA_SA_EXECUTABLES: &[&str] = &[GTA_SA_EXECUTABLE, GTA_SA_EXECUTABLE_ALT];
+
+// gta_sa.exe 1.0 US's size. Both 1.0 US exes in use (MacAndreas's and the
+// common one a downgrade gives) are this size.
+#[cfg(not(target_os = "windows"))]
+pub const GTA_SA_10_US_SIZE: u64 = 14_383_616;
+// The game exes by their hashes (from MacAndreas's app/launcher.mm): the 1.0
+// US ones SA-MP and open.mp run, and the Rockstar Games Launcher's and
+// Steam's, which they can't: those need a downgrade to 1.0 US first.
+#[cfg(not(target_os = "windows"))]
+pub const GTA_SA_10_US_SHA256: &[&str] = &[
+    "a5112e9cbbb0d06f271399697abe2a4e76aa8ea94568f51dfea19117518d7521", // MacAndreas's
+    "a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26", // the common one
+];
+#[cfg(not(target_os = "windows"))]
+pub const GTA_SA_ROCKSTAR_SHA256: &str =
+    "73b4195d442f5e0ff82bbd27bc21c60c14acc215d4121fd19718a308785d273e"; // 1.0.0.22
+#[cfg(not(target_os = "windows"))]
+pub const GTA_SA_STEAM_MD5: &[(&str, &str)] = &[
+    ("5bfd4dd83989a8264de4b8e771f237fd", "NewSteam R2"),
+    ("d9cb35c898d3298ca904a63e10ee18d7", "NewSteam R2, German"),
+    ("d9cb35c898d3298ca904a63e10ee18d9", "NewSteam R2, German"),
+];
 
 #[cfg(not(target_os = "windows"))]
 pub const CROSSOVER_CXSTART: &str =

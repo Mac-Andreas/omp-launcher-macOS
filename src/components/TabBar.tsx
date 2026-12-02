@@ -13,6 +13,8 @@ import Text from "./Text";
 
 interface TabItem {
   icon?: string;
+  // false: draw the icon in its own colours (an app icon), not the label's.
+  iconTint?: boolean;
   label: string;
   type: string;
 }
@@ -85,7 +87,7 @@ const TabBarItem = memo<TabItemProps>(
               image={item.icon}
               size={sc(20)}
               style={iconStyle}
-              color={labelColor}
+              color={item.iconTint === false ? undefined : labelColor}
             />
           )}
           <Text semibold color={labelColor} size={3} style={textStyle}>

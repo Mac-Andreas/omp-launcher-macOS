@@ -1,4 +1,4 @@
-import { shell } from "@tauri-apps/api";
+import { invoke, shell } from "@tauri-apps/api";
 import { t } from "i18next";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -49,6 +49,16 @@ const SettingsModal = () => {
   const { language } = useGenericPersistentState();
   // The CrossOver tab is there only while General → Game is CrossOver.
   const showCrossOver = useSettings((s) => s.game === "crossover");
+  // Its icon: CrossOver's own app icon (a PNG data URL), or, when CrossOver
+  // isn't installed, a line icon like the other tabs'.
+  const [crossOverIcon, setCrossOverIcon] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || !showCrossOver || crossOverIcon) return;
+    invoke<string | null>("get_crossover_icon")
+      .then((icon) => setCrossOverIcon(icon ?? null))
+      .catch(() => setCrossOverIcon(null));
+  }, [visible, showCrossOver, crossOverIcon]);
 
   const tabs = useMemo(
     () => [
@@ -62,7 +72,8 @@ const SettingsModal = () => {
             {
               label: t("settings_tab_crossover", { defaultValue: "CrossOver" }),
               type: "crossover",
-              icon: images.icons.bottle,
+              icon: crossOverIcon ?? images.icons.crossover,
+              iconTint: !crossOverIcon,
             },
           ]
         : []),
@@ -87,7 +98,7 @@ const SettingsModal = () => {
         icon: images.icons.partner,
       },
     ],
-    [t, i18n.language, showCrossOver]
+    [t, i18n.language, showCrossOver, crossOverIcon]
   );
 
   const tabComponents = useMemo(

@@ -242,13 +242,14 @@ pub fn stage_client_files(
 
 static FALLBACK_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
 
+// Async: finding the app reads the disk, which mustn't hold up the window.
 #[tauri::command]
-pub fn get_native_game() -> NativeGame {
+pub async fn get_native_game() -> NativeGame {
     find()
 }
 
 #[tauri::command]
-pub fn plan_game_launch(game: String) -> LaunchPlan {
+pub async fn plan_game_launch(game: String) -> LaunchPlan {
     // Windows has no native app and no CrossOver: its usual launch, no notice.
     #[cfg(target_os = "windows")]
     let plan = LaunchPlan { route: Route::Crossover, fallback: None, app: String::new() };

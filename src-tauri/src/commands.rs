@@ -19,8 +19,6 @@ pub async fn inject(
     custom_game_exe: &str,
     debug: bool,
     debug_detailed: bool,
-    audio_fix: bool,
-    render_fix: bool,
     text_fix: bool,
     windowed_mode: bool,
 ) -> std::result::Result<(), String> {
@@ -55,8 +53,6 @@ pub async fn inject(
         injector_path.as_deref(),
         debug,
         debug_detailed,
-        audio_fix,
-        render_fix,
         text_fix,
         windowed_mode,
     )
@@ -80,9 +76,22 @@ pub fn get_gtasa_path_from_samp() -> String {
     samp::get_gtasa_path()
 }
 
+// Commands that scan the bottles or read files are async: Tauri runs those off
+// the main thread, so they never hold up the window (at startup or later).
 #[tauri::command]
-pub fn get_gtasa_path_for_bottle(bottle_name: String) -> String {
-    samp::get_gtasa_path_for_bottle(&bottle_name)
+pub async fn get_gtasa_path_for_bottle(bottle_name: String, custom_game_exe: Option<String>) -> String {
+    samp::get_gtasa_path_for_bottle(&bottle_name, custom_game_exe.as_deref().unwrap_or(""))
+}
+
+/// Which GTA San Andreas the game folder's exe is (1.0 US, or one that needs a
+/// downgrade). Hashes the exe the first time it's seen (async: off the main
+/// thread), then answers from a cache until the exe changes.
+#[tauri::command]
+pub async fn identify_game_exe(
+    game_path: String,
+    custom_game_exe: Option<String>,
+) -> samp::GameExeEdition {
+    samp::identify_game_exe(&game_path, custom_game_exe.as_deref().unwrap_or(""))
 }
 
 #[tauri::command]
@@ -251,7 +260,7 @@ pub struct MacosHealth {
 
 /// List the CrossOver bottle names (folders under .../CrossOver/Bottles).
 #[tauri::command]
-pub fn list_bottles() -> Vec<String> {
+pub async fn list_bottles() -> Vec<String> {
     use std::path::PathBuf;
     let mut names = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -275,9 +284,11 @@ pub fn list_bottles() -> Vec<String> {
 
 /// Health/status check for the macOS setup, surfaced in Settings.
 /// `bottle_name` overrides the bottle to look in; empty = auto-scan all.
+/// `custom_game_exe` (Settings → Advanced) is the exe name to look for first.
 #[tauri::command]
-pub fn get_macos_health(bottle_name: String) -> MacosHealth {
+pub async fn get_macos_health(bottle_name: String, custom_game_exe: Option<String>) -> MacosHealth {
     use std::path::PathBuf;
+    let custom_game_exe = custom_game_exe.unwrap_or_default();
 
     let crossover = Path::new("/Applications/CrossOver.app").is_dir()
         && Path::new(
@@ -301,10 +312,10 @@ pub fn get_macos_health(bottle_name: String) -> MacosHealth {
             if b.is_dir() {
                 bottle = bottle_name.clone();
                 rockstar_launcher = has_rgl(&b);
-                game_path = samp::get_gtasa_path_for_bottle(&bottle_name);
+                game_path = samp::get_gtasa_path_for_bottle(&bottle_name, &custom_game_exe);
             }
         } else if let Ok(entries) = std::fs::read_dir(&bottles) {
-            game_path = samp::get_gtasa_path();
+            game_path = samp::get_gtasa_path_for_bottle("", &custom_game_exe);
             for e in entries.flatten() {
                 let entry_path = e.path();
                 if !game_path.is_empty() && Path::new(&game_path).starts_with(&entry_path) {
@@ -313,12 +324,15 @@ pub fn get_macos_health(bottle_name: String) -> MacosHealth {
                     break;
                 }
             }
+            // No bottle has the game in a known folder: take the one with the
+            // Rockstar Games Launcher, and look for the game in it too.
             if bottle.is_empty() {
                 if let Ok(entries) = std::fs::read_dir(&bottles) {
                     for e in entries.flatten() {
                         if has_rgl(&e.path()) {
                             bottle = e.file_name().to_string_lossy().to_string();
                             rockstar_launcher = true;
+                            game_path = samp::get_gtasa_path_for_bottle(&bottle, &custom_game_exe);
                             break;
                         }
                     }
@@ -345,21 +359,11 @@ pub async fn prepare_macos_samp_files(
     omp_file: String,
     custom_game_exe: String,
 ) -> std::result::Result<(), String> {
-    use crate::constants::GTA_SA_EXECUTABLE_ALT;
     use std::path::PathBuf;
 
     let game_dir = PathBuf::from(&gtasa_dir);
-    let exe_name = if custom_game_exe.is_empty() {
-        GTA_SA_EXECUTABLE_ALT
-    } else {
-        custom_game_exe.as_str()
-    };
-
-    if !game_dir.join(exe_name).is_file() {
-        return Err(format!(
-            "game_not_found: {}",
-            game_dir.join(exe_name).display()
-        ));
+    if samp::game_exe_in(&game_dir, &custom_game_exe).is_none() {
+        return Err(format!("game_not_found: {}", game_dir.display()));
     }
 
     injector::prepare_client_files(&game_dir, &dll, &omp_file, true).map_err(String::from)
@@ -543,95 +547,116 @@ pub fn open_in_finder(path: String) -> std::result::Result<(), String> {
         .map_err(|e| format!("Failed to open '{}': {}", path, e))
 }
 
-/// Open macOS Audio MIDI Setup so the user can set the output device's Format
-/// to 48000 Hz by hand — the fallback when the Audio fix couldn't set it.
-#[cfg(not(target_os = "windows"))]
-#[tauri::command]
-pub fn open_audio_midi_setup() -> std::result::Result<(), String> {
-    std::process::Command::new("open")
-        .args(["-a", "Audio MIDI Setup"])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open Audio MIDI Setup: {}", e))
-}
-
-#[cfg(target_os = "windows")]
-#[tauri::command]
-pub fn open_audio_midi_setup() -> std::result::Result<(), String> {
-    Ok(())
-}
-
-/// Default audio output device info, used before launch to decide whether to
-/// warn about the macOS/CrossOver audio crash (high sample rate is the risk).
-/// Returns null when there's nothing to report (no device, or non-macOS).
+/// CrossOver's own app icon as a small PNG data URL, for the CrossOver tab in
+/// Settings. Read from the app (Info.plist's CFBundleIconFile, in
+/// Contents/Resources) and converted with sips the first time; the PNG is kept
+/// in the launcher's cache folder (named by the .icns's size and date, so a
+/// CrossOver update makes a new one) and in memory, so later calls only read
+/// it. None when CrossOver isn't installed: the tab then draws its own icon.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn get_audio_output_info() -> Option<serde_json::Value> {
-    crate::audio::default_output_device_info().map(|dev| {
-        serde_json::json!({
-            "name": dev.name,
-            "builtIn": dev.built_in,
-            "bluetooth": dev.bluetooth,
-            "sampleRate": dev.sample_rate,
-        })
-    })
+pub async fn get_crossover_icon() -> Option<String> {
+    use crate::constants::DATA_DIR_NAME;
+    static ICON: once_cell::sync::Lazy<std::sync::Mutex<Option<String>>> =
+        once_cell::sync::Lazy::new(Default::default);
+    if let Some(icon) = ICON.lock().unwrap().clone() {
+        return Some(icon);
+    }
+
+    let app = Path::new("/Applications/CrossOver.app/Contents");
+    let plist = app.join("Info.plist");
+    if !plist.is_file() {
+        return None;
+    }
+    let name = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleIconFile"])
+        .arg(&plist)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let file = if name.ends_with(".icns") {
+        name
+    } else {
+        format!("{}.icns", name)
+    };
+    let icns = app.join("Resources").join(file);
+    let meta = std::fs::metadata(&icns).ok()?;
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_dir = dirs_next::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(DATA_DIR_NAME);
+    let png = cache_dir.join(format!("crossover-icon-{}-{}.png", meta.len(), stamp));
+
+    if !png.is_file() {
+        let _ = std::fs::create_dir_all(&cache_dir);
+        // 64 px: the tab draws it at 20 points, so 2x and some to spare.
+        let converted = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "-Z", "64"])
+            .arg(&icns)
+            .arg("--out")
+            .arg(&png)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !converted {
+            let _ = std::fs::remove_file(&png);
+            return None;
+        }
+    }
+    let bytes = std::fs::read(&png).ok()?;
+    let icon = format!("data:image/png;base64,{}", base64(&bytes));
+    *ICON.lock().unwrap() = Some(icon.clone());
+    Some(icon)
 }
 
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
-pub fn get_audio_output_info() -> Option<serde_json::Value> {
+pub async fn get_crossover_icon() -> Option<String> {
     None
 }
 
-/// Set the default output device's nominal sample rate (Hz) and return the rate
-/// it actually settled on. Backs the one-click "Set my audio to 44.1 kHz" button
-/// in the launch gate so the user doesn't have to open Audio MIDI Setup by hand.
+// Standard base64 with padding (for the data URL above).
 #[cfg(target_os = "macos")]
-#[tauri::command]
-pub fn set_audio_output_sample_rate(rate: u32) -> std::result::Result<u32, String> {
-    crate::audio::set_default_output_sample_rate(rate)
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
-#[cfg(not(target_os = "macos"))]
-#[tauri::command]
-pub fn set_audio_output_sample_rate(_rate: u32) -> std::result::Result<u32, String> {
-    Err("unsupported".into())
+#[cfg(all(test, target_os = "macos"))]
+mod base64_tests {
+    #[test]
+    fn matches_the_standard_encoding() {
+        assert_eq!(super::base64(b""), "");
+        assert_eq!(super::base64(b"f"), "Zg==");
+        assert_eq!(super::base64(b"fo"), "Zm8=");
+        assert_eq!(super::base64(b"foo"), "Zm9v");
+        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(super::base64(&[0xff, 0xfe, 0xfd, 0x00]), "//79AA==");
+    }
 }
-
-/// Apply the audio route fix before launch: route Wine away from the built-in
-/// speaker driver that faults on Tahoe — to a real external device if one is
-/// present, else to our own aggregate device wrapping the speakers. Returns
-/// `{ previousUid, routedTo, createdAggregate }` so the caller can restore it
-/// when the game exits.
-#[cfg(target_os = "macos")]
-#[tauri::command]
-pub fn apply_audio_route_fix() -> std::result::Result<serde_json::Value, String> {
-    let route = crate::audio::apply_audio_route_fix()?;
-    Ok(serde_json::json!({
-        "previousUid": route.previous_uid,
-        "routedTo": route.routed_to,
-        "createdAggregate": route.created_aggregate,
-    }))
-}
-
-#[cfg(not(target_os = "macos"))]
-#[tauri::command]
-pub fn apply_audio_route_fix() -> std::result::Result<serde_json::Value, String> {
-    Err("unsupported".into())
-}
-
-/// Restore the output device changed by `apply_audio_route_fix` and destroy our
-/// aggregate if one was created. Best-effort; never errors so it can't block the
-/// post-game cleanup.
-#[cfg(target_os = "macos")]
-#[tauri::command]
-pub fn restore_audio_route(previous_uid: Option<String>, destroy_aggregate: bool) {
-    crate::audio::restore_audio_route(previous_uid.as_deref(), destroy_aggregate);
-}
-
-#[cfg(not(target_os = "macos"))]
-#[tauri::command]
-pub fn restore_audio_route(_previous_uid: Option<String>, _destroy_aggregate: bool) {}
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
@@ -643,7 +668,7 @@ pub async fn uninstall_macos_samp_files(
 }
 
 #[tauri::command]
-pub fn get_checksum_of_files(list: Vec<String>) -> std::result::Result<Vec<String>, String> {
+pub async fn get_checksum_of_files(list: Vec<String>) -> std::result::Result<Vec<String>, String> {
     let mut result = Vec::new();
 
     for file in list {
@@ -663,7 +688,7 @@ pub fn get_checksum_of_files(list: Vec<String>) -> std::result::Result<Vec<Strin
 }
 
 #[tauri::command]
-pub fn extract_7z(path: String, output_path: String) -> std::result::Result<(), String> {
+pub async fn extract_7z(path: String, output_path: String) -> std::result::Result<(), String> {
     decompress_file(&path, &output_path)
         .map_err(|e| format!("Failed to extract archive '{}': {}", path, e))
 }
@@ -691,7 +716,7 @@ pub async fn copy_files_to_gtasa(
 /// before the game launcher needs it (clear_samp_user_cache accesses that dir).
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
-pub fn request_documents_access() {
+pub async fn request_documents_access() {
     if let Ok(home) = std::env::var("HOME") {
         let docs = std::path::Path::new(&home).join("Documents");
         let _ = std::fs::read_dir(&docs);
@@ -700,7 +725,7 @@ pub fn request_documents_access() {
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-pub fn request_documents_access() {}
+pub async fn request_documents_access() {}
 
 #[tauri::command]
 pub fn log_info(msg: &str) -> () {
@@ -821,8 +846,8 @@ mod traffic_lights {
 }
 
 /// Show or hide the native macOS traffic lights, and (when shown) nudge them
-/// down onto the launcher's logo/title row. The loading splash hides them; the
-/// frontend shows them once the main UI is ready.
+/// down onto the launcher's logo/title row. Shown from the first frame
+/// (setup_tauri_app); the frontend shows them again after a webview reload.
 #[cfg(target_os = "macos")]
 pub fn set_traffic_lights_visible(window: &tauri::Window, visible: bool) {
     traffic_lights::set_visible(window, visible);

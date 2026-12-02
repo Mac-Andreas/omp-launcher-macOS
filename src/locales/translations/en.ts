@@ -90,6 +90,16 @@ export default {
   settings_samp_uninstalled_done: "Uninstalled",
   settings_crossover_bottle_section: "CrossOver bottle",
   settings_open_bottle_in_finder: "Open in Finder",
+  settings_status_needs_downgrade: "Needs downgrade",
+  settings_exe_needs_downgrade:
+    "This GTA San Andreas is the {{store}} version ({{version}}). SA-MP and open.mp need version 1.0: downgrade it first.",
+  settings_exe_unknown: "This {{exe}} isn't one SA-MP knows (1.0 US).",
+  settings_exe_downgrader_link: "GTA SA Open Downgrader",
+  settings_auto_retry_brief:
+    "If the game crashes while it opens, try again (up to 3 times).",
+  settings_text_fix_brief: "Smooth, sharp chat and dialog text.",
+  settings_windowed_mode_brief:
+    "Plays in a window you can resize. Full screen is unstable in CrossOver.",
   samp_uninstall_title: "Uninstalling SA-MP files",
   samp_uninstall_description: "Restoring the game folder to default GTA: San Andreas.",
   samp_uninstall_success_title: "SA-MP files removed",
@@ -132,6 +142,16 @@ export default {
   nickname_modal_name_not_set_title: "No Nickname!",
   nickname_modal_name_not_set_description:
     "You must choose a nickname for yourself before joining a server.",
+  servers_loading: "Loading servers…",
+  resources_downloading: "Downloading {{what}}… {{percent}}%",
+  resources_samp: "SA-MP files",
+  resources_omp: "open.mp plugin",
+  resources_injector: "injector",
+  resources_wine: "Wine overlay",
+  resources_failed: "Couldn't get the game files · Retry",
+  game_files_missing_title: "Game files missing",
+  game_files_missing_description:
+    "The launcher couldn't download the SA-MP files. Check your internet connection and try again.",
   launching_game: "Launching game...",
   launching_game_hint: "GTA: San Andreas is starting, please wait.",
   game_failed_to_start_title: "Game didn't start",

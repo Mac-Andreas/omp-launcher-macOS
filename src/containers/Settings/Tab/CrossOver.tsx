@@ -3,6 +3,7 @@ import { t } from "i18next";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
@@ -17,22 +18,34 @@ import { useSettings } from "../../../states/settings";
 import { useTheme } from "../../../states/theme";
 import { CROSSOVER_URL } from "../../../utils/game";
 import { sc } from "../../../utils/sizeScaler";
-import { dotColor, MacosHealth, tileStyleDefs, ToggleRow } from "./shared";
+import SampVersion from "./SampVersion";
+import {
+  CHIP_HEIGHT,
+  dotColor,
+  GameExeEdition,
+  MacosHealth,
+  needsDowngrade,
+  STATUS_ORANGE,
+  STATUS_RED,
+  tileStyleDefs,
+  ToggleRow,
+} from "./shared";
+
+// GTA SA Open Downgrader (xxanqw, MIT): takes Steam's and the Rockstar Games
+// Launcher's GTA San Andreas to 1.0 US, which SA-MP and open.mp need.
+const DOWNGRADER_URL = "https://github.com/xxanqw/gtasa-open-downgrader";
 
 // Settings → CrossOver, shown when General → Game is CrossOver: CrossOver and
-// bottle status, auto-retry, and the Wine-specific fixes (formerly Beta).
+// bottle status, the SA-MP version, auto-retry, and the Wine fixes (Beta).
 const CrossOver = () => {
   const { theme } = useTheme();
   const { showMessageBox } = useMessageBox();
   const {
     bottleName,
     setBottleName,
+    customGameExe,
     autoRetry,
     setAutoRetry,
-    audioFix,
-    setAudioFix,
-    renderFix,
-    setRenderFix,
     textFix,
     setTextFix,
     windowedMode,
@@ -40,16 +53,35 @@ const CrossOver = () => {
   } = useSettings();
 
   const [health, setHealth] = useState<MacosHealth | undefined>(undefined);
+  const [edition, setEdition] = useState<GameExeEdition | undefined>(undefined);
   const [bottles, setBottles] = useState<string[]>([]);
   const [autoBottle, setAutoBottle] = useState("");
   const [checking, setChecking] = useState(false);
+  // Bumped by Re-check: the SA-MP Version tile looks at the folder again.
+  const [recheckCount, setRecheckCount] = useState(0);
 
+  // The bottle's status, then which GTA San Andreas its exe is. The exe is
+  // hashed only the first time it's seen (identify_game_exe caches it by
+  // path, size and date), so this is cheap on later visits.
   const refresh = useCallback(
     () =>
-      invoke<MacosHealth>("get_macos_health", { bottleName })
-        .then(setHealth)
-        .catch(() => setHealth(undefined)),
-    [bottleName]
+      invoke<MacosHealth>("get_macos_health", { bottleName, customGameExe })
+        .then(async (h) => {
+          setHealth(h);
+          setEdition(
+            h.game_exe && h.game_path
+              ? await invoke<GameExeEdition>("identify_game_exe", {
+                  gamePath: h.game_path,
+                  customGameExe,
+                }).catch(() => undefined)
+              : undefined
+          );
+        })
+        .catch(() => {
+          setHealth(undefined);
+          setEdition(undefined);
+        }),
+    [bottleName, customGameExe]
   );
 
   const loadBottles = useCallback(
@@ -58,11 +90,14 @@ const CrossOver = () => {
         invoke<string[]>("list_bottles")
           .then(setBottles)
           .catch(() => setBottles([])),
-        invoke<MacosHealth>("get_macos_health", { bottleName: "" })
+        invoke<MacosHealth>("get_macos_health", {
+          bottleName: "",
+          customGameExe,
+        })
           .then((h) => setAutoBottle(h.bottle))
           .catch(() => setAutoBottle("")),
       ]),
-    []
+    [customGameExe]
   );
 
   useEffect(() => {
@@ -76,6 +111,7 @@ const CrossOver = () => {
   const handleRecheck = async () => {
     if (checking) return;
     setChecking(true);
+    setRecheckCount((n) => n + 1);
     await Promise.all([refresh(), loadBottles()]);
     setChecking(false);
   };
@@ -83,7 +119,8 @@ const CrossOver = () => {
   const crossoverOk = !!health?.crossover;
   const gamePath = health?.game_exe ? health.game_path || "" : "";
   const activeBottle = bottleName || health?.bottle || "";
-  const bottleOk = crossoverOk && !!gamePath;
+  const downgrade = !!gamePath && needsDowngrade(edition);
+  const bottleOk = crossoverOk && !!gamePath && !downgrade;
 
   const autoLabel = autoBottle
     ? `${t("settings_bottle_auto_short", { defaultValue: "Auto" })} · ${autoBottle}`
@@ -109,6 +146,56 @@ const CrossOver = () => {
     }
   };
 
+  // The game exe isn't 1.0 US: an error for the Rockstar Games Launcher's and
+  // Steam's (they need a downgrade), a softer warning for one SA-MP doesn't
+  // know.
+  const renderExeAlert = () => {
+    if (!crossoverOk || !gamePath || !edition) return null;
+    if (edition.kind !== "unknown" && !downgrade) return null;
+    const tone = downgrade ? STATUS_RED : STATUS_ORANGE;
+    return (
+      <View
+        style={[
+          styles.exeAlert,
+          { backgroundColor: `${tone}14`, borderColor: `${tone}55` },
+        ]}
+      >
+        <Icon svg image={images.icons.warning} size={sc(14)} color={tone} />
+        <View style={styles.exeAlertText}>
+          <Text size={1} color={tone} selectable style={styles.exeAlertLine}>
+            {downgrade
+              ? t("settings_exe_needs_downgrade", {
+                  defaultValue:
+                    "This GTA San Andreas is the {{store}} version ({{version}}). SA-MP and open.mp need version 1.0: downgrade it first.",
+                  store:
+                    edition.kind === "steam"
+                      ? "Steam"
+                      : "Rockstar Games Launcher",
+                  version: edition.version,
+                })
+              : t("settings_exe_unknown", {
+                  defaultValue: "This {{exe}} isn't one SA-MP knows (1.0 US).",
+                  exe: edition.exe,
+                })}
+          </Text>
+          {downgrade && (
+            <Pressable
+              onPress={() => shell.open(DOWNGRADER_URL)}
+              style={styles.exeAlertLink}
+            >
+              <Text size={1} semibold color={tone}>
+                {t("settings_exe_downgrader_link", {
+                  defaultValue: "GTA SA Open Downgrader",
+                })}
+              </Text>
+              <Icon svg image={images.icons.external} size={sc(10)} color={tone} />
+            </Pressable>
+          )}
+        </View>
+      </View>
+    );
+  };
+
   const divider = (
     <View
       style={[styles.divider, { backgroundColor: `${theme.textPrimary}14` }]}
@@ -121,12 +208,22 @@ const CrossOver = () => {
       contentContainerStyle={styles.container}
       showsVerticalScrollIndicator={false}
     >
+      {/* The tab's two section headers (this and Wine fixes) match: an icon,
+          the title a size up from the cards' titles. */}
       <View style={styles.sectionHeaderRow}>
-        <Text semibold size={2} color={theme.textPrimary}>
-          {t("settings_crossover_status_title", {
-            defaultValue: "CrossOver status",
-          })}
-        </Text>
+        <View style={styles.sectionTitle}>
+          <Icon
+            svg
+            image={images.icons.crossover}
+            size={sc(16)}
+            color={theme.textPrimary}
+          />
+          <Text semibold size={3} color={theme.textPrimary}>
+            {t("settings_crossover_status_title", {
+              defaultValue: "CrossOver status",
+            })}
+          </Text>
+        </View>
         <TouchableOpacity
           disabled={checking}
           onPress={handleRecheck}
@@ -234,7 +331,11 @@ const CrossOver = () => {
               <View
                 style={[
                   styles.dot,
-                  { backgroundColor: dotColor(bottleOk, health === undefined) },
+                  {
+                    backgroundColor: downgrade
+                      ? STATUS_RED
+                      : dotColor(bottleOk, health === undefined),
+                  },
                 ]}
               />
               <Text semibold size={2} color={theme.textPrimary}>
@@ -273,7 +374,9 @@ const CrossOver = () => {
                 <View
                   style={[
                     styles.pill,
-                    gamePath
+                    downgrade
+                      ? { backgroundColor: `${STATUS_RED}1F`, borderColor: `${STATUS_RED}66` }
+                      : gamePath
                       ? { backgroundColor: "#3FB9501F", borderColor: "#3FB95066" }
                       : { backgroundColor: "#E8912B1F", borderColor: "#E8912B66" },
                   ]}
@@ -281,10 +384,14 @@ const CrossOver = () => {
                   <Text
                     size={1}
                     semibold
-                    color={gamePath ? "#3FB950" : "#E8912B"}
+                    color={downgrade ? STATUS_RED : gamePath ? "#3FB950" : "#E8912B"}
                     numberOfLines={1}
                   >
-                    {gamePath
+                    {downgrade
+                      ? t("settings_status_needs_downgrade", {
+                          defaultValue: "Needs downgrade",
+                        })
+                      : gamePath
                       ? health?.rockstar_launcher
                         ? t("settings_status_rgl_detected", {
                             defaultValue: "Rockstar Launcher detected",
@@ -323,105 +430,106 @@ const CrossOver = () => {
               />
             </View>
           )}
+          {renderExeAlert()}
         </View>
 
+        {/* ── SA-MP Version: part of the bottle's setup ─────────────── */}
+        <SampVersion
+          gamePath={health === undefined ? undefined : gamePath}
+          isNative={false}
+          recheck={recheckCount}
+          needsDowngrade={downgrade}
+          zIndex={20}
+        />
+
+        {/* ── Auto-retry ──────────────────────────────────────────── */}
+        <View
+          style={[
+            styles.tile,
+            {
+              borderColor: `${theme.textPrimary}14`,
+              backgroundColor: theme.itemBackgroundColor,
+            },
+          ]}
+        >
+          <ToggleRow
+            label={t("settings_auto_retry_label", {
+              defaultValue: "Auto-retry after a crash",
+            })}
+            help={t("settings_auto_retry_brief", {
+              defaultValue:
+                "If the game crashes while it opens, try again (up to 3 times).",
+            })}
+            value={autoRetry}
+            onChange={setAutoRetry}
+          />
+        </View>
       </View>
 
       {divider}
 
-      <ToggleRow
-        label={t("settings_auto_retry_label", {
-          defaultValue: "Auto-retry after a crash",
-        })}
-        help={t("settings_auto_retry_help", {
-          defaultValue:
-            "If the game crashes while it's opening, the launcher opens it again (up to 3 times) and shows \"Auto-retrying to open the game after a crash\". Off: you're told it failed instead.",
-        })}
-        value={autoRetry}
-        onChange={setAutoRetry}
-      />
-
-      {divider}
-
-      <View style={styles.betaHead}>
-        <Text semibold size={2} color={theme.textPrimary}>
-          {t("settings_crossover_beta_title", { defaultValue: "Wine fixes" })}
-        </Text>
-        <View style={styles.betaPill}>
-          <Text size={1} semibold color="#FF9800">
-            {t("settings_tab_beta", { defaultValue: "Beta" })}
+      {/* ── Wine fixes ────────────────────────────────────────────── */}
+      <View style={styles.sectionHeaderRow}>
+        <View style={styles.sectionTitle}>
+          <Icon
+            svg
+            image={images.icons.wrench}
+            size={sc(16)}
+            color={theme.textPrimary}
+          />
+          <Text semibold size={3} color={theme.textPrimary}>
+            {t("settings_crossover_beta_title", { defaultValue: "Wine fixes" })}
           </Text>
+          <View style={styles.betaPill}>
+            <Text size={1} semibold color="#FF9800">
+              {t("settings_tab_beta", { defaultValue: "Beta" })}
+            </Text>
+          </View>
         </View>
       </View>
-      <Text
-        size={1}
-        color={`${theme.textPrimary}88`}
-        style={styles.sectionSub}
-        numberOfLines={0}
+      <View
+        style={[
+          styles.tile,
+          {
+            borderColor: `${theme.textPrimary}14`,
+            backgroundColor: theme.itemBackgroundColor,
+          },
+        ]}
       >
-        {t("settings_beta_intro", {
-          defaultValue:
-            "Experimental tools. They change how the game launches and may affect performance — leave the defaults unless you're troubleshooting.",
-        })}
-      </Text>
-
-      <ToggleRow
-        label={t("settings_audio_fix_label", { defaultValue: "Audio fix" })}
-        help={t("settings_audio_fix_help", {
-          defaultValue:
-            "Pins a safe audio format and, on launch, explains how to dodge the macOS/CrossOver audio crash (switch output device or lower in-game audio). Off reverts to Wine default.",
-        })}
-        value={audioFix}
-        onChange={setAudioFix}
-      />
-
-      {divider}
-
-      <ToggleRow
-        label={t("settings_render_fix_label", { defaultValue: "Render fix" })}
-        help={t("settings_render_fix_help", {
-          defaultValue:
-            "Steers GTA's renderer off the CrossOver texture-crash path (backbuffer offscreen mode, no command-stream threading). Disable only if you see graphical glitches. Off reverts to Wine default.",
-        })}
-        value={renderFix}
-        onChange={setRenderFix}
-      />
-
-      {divider}
-
-      <ToggleRow
-        label={t("settings_text_fix_label", { defaultValue: "Text fix" })}
-        help={t("settings_text_fix_help", {
-          defaultValue:
-            "Smooths SA-MP chat, dialog and on-screen text: turns on ClearType font smoothing (the Windows default) in the bottle and uses Microsoft's d3dx9 when present. Off reverts to Wine's defaults.",
-        })}
-        value={textFix}
-        onChange={setTextFix}
-      />
-
-      {divider}
-
-      <ToggleRow
-        label={t("settings_windowed_mode_label", {
-          defaultValue: "Windowed mode",
-        })}
-        help={t("settings_windowed_mode_help", {
-          defaultValue:
-            "Runs the game in a normal window with a border instead of true fullscreen, which is unstable under CrossOver. Resize it as you like; the size is remembered.",
-        })}
-        value={windowedMode}
-        onChange={setWindowedMode}
-      />
+        <ToggleRow
+          label={t("settings_text_fix_label", { defaultValue: "Text fix" })}
+          help={t("settings_text_fix_brief", {
+            defaultValue: "Smooth, sharp chat and dialog text.",
+          })}
+          value={textFix}
+          onChange={setTextFix}
+        />
+        {divider}
+        <ToggleRow
+          label={t("settings_windowed_mode_label", {
+            defaultValue: "Windowed mode",
+          })}
+          help={t("settings_windowed_mode_brief", {
+            defaultValue:
+              "Plays in a window you can resize. Full screen is unstable in CrossOver.",
+          })}
+          value={windowedMode}
+          onChange={setWindowedMode}
+        />
+      </View>
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
   ...tileStyleDefs,
-  betaHead: {
+  // A section header's icon, title and badge; as tall as the Re-check button
+  // so both header rows have the same height.
+  sectionTitle: {
     flexDirection: "row",
     alignItems: "center",
     gap: sc(8),
+    minHeight: CHIP_HEIGHT,
   },
   betaPill: {
     paddingVertical: sc(1),
@@ -430,6 +538,32 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#FF980066",
     backgroundColor: "#FF980020",
+  },
+  exeAlert: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: sc(8),
+    marginTop: sc(8),
+    paddingVertical: sc(8),
+    paddingHorizontal: sc(10),
+    borderRadius: sc(8),
+    borderWidth: 1,
+  },
+  exeAlertText: {
+    flex: 1,
+    minWidth: 0,
+    gap: sc(4),
+  },
+  exeAlertLine: {
+    lineHeight: sc(16),
+  },
+  exeAlertLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: sc(4),
+    // @ts-ignore
+    cursor: "pointer",
   },
 });
 

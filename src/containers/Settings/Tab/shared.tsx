@@ -29,14 +29,38 @@ export interface NativeGame {
   multiplayer: boolean;
 }
 
+// What identify_game_exe reports about the bottle's game exe (samp.rs).
+export interface GameExeEdition {
+  // The exe's file name; empty when the folder has none.
+  exe: string;
+  // "us10": 1.0 US, what SA-MP and open.mp need. "rockstar" (Rockstar Games
+  // Launcher, 1.0.0.22) and "steam" (NewSteam R2): need a downgrade first.
+  // "unknown": an exe SA-MP doesn't know. "none": no exe.
+  kind: "us10" | "rockstar" | "steam" | "unknown" | "none";
+  // "1.0.0.22", "NewSteam R2", "NewSteam R2, German"; empty otherwise.
+  version: string;
+}
+
+export const needsDowngrade = (edition?: GameExeEdition) =>
+  edition?.kind === "rockstar" || edition?.kind === "steam";
+
 export const STATUS_GREEN = "#3FB950";
 export const STATUS_ORANGE = "#E8912B";
+export const STATUS_RED = "#E5534B";
+// Toned-down solid action colours (the neon #3FB950 / #E5534B read too bright).
+export const ACTION_GREEN = "#3C9A54";
+export const ACTION_RED = "#C24B43";
 // Shared height for the tile-header controls: status pills, Show in Finder,
 // Get CrossOver and Re-check.
 export const CHIP_HEIGHT = sc(30);
 
 export const dotColor = (ok: boolean, pending: boolean) =>
   pending ? "#888" : ok ? STATUS_GREEN : STATUS_ORANGE;
+
+// The help text under a ToggleRow stops this far from the card's right edge:
+// the switch's width (IOSSwitch, sc(40)) plus a clear gap, so a long line
+// wraps before it reaches the switch instead of running under it.
+const TOGGLE_HELP_INSET = sc(40) + sc(28);
 
 // A labelled row with an iOS-style switch on the right and help text below.
 // `nested` indents the row and draws a branch glyph (Detailed debug hangs off
@@ -100,6 +124,7 @@ export const ToggleRow = ({
 const toggleStyles = StyleSheet.create({
   sectionSub: {
     lineHeight: sc(16),
+    marginRight: TOGGLE_HELP_INSET,
   },
   toggleHead: {
     flexDirection: "row",
@@ -166,6 +191,16 @@ export const tileStyleDefs = {
     gap: sc(7),
     flexShrink: 1,
   },
+  // A tile's title and the line under it, beside a control on the right that's
+  // centred on them (the control doesn't push the line down).
+  tileText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  tileTextSub: {
+    marginTop: sc(4),
+    lineHeight: sc(15),
+  },
   tileHeadRight: {
     flexDirection: "row" as const,
     alignItems: "center" as const,
@@ -215,6 +250,28 @@ export const tileStyleDefs = {
     borderRadius: sc(6),
     borderWidth: 1,
     cursor: "pointer",
+  },
+  tileBottomRow: {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: sc(8),
+  },
+  tileBottomDropdown: {
+    flex: 1,
+    minWidth: 0,
+  },
+  // The solid action buttons (Install, Uninstall, Clear cache, Reset).
+  sampButton: {
+    height: sc(34),
+    borderRadius: sc(7),
+    justifyContent: "center" as const,
+    alignItems: "center" as const,
+    paddingHorizontal: sc(10),
+  },
+  btnRow: {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: sc(8),
   },
   divider: {
     height: 1,

@@ -127,6 +127,8 @@ async fn main() {
             eprintln!("Failed to initialize logging at {:?}: {}", log_path, e);
         }
     }
+    // Startup timing: the log's timestamps count from here.
+    info!("[startup] launcher started");
 
     #[cfg(windows)]
     if let Err(error) = samp::get_model_cache_folder() {
@@ -229,8 +231,6 @@ async fn handle_cli_args() -> Result<()> {
                     false,
                     true,
                     true,
-                    true,
-                    true,
                 )
                 .await
                 .map_err(|e| LauncherError::InternalError(e.to_string()))?;
@@ -305,11 +305,8 @@ async fn run_tauri_app() -> Result<()> {
             commands::prepare_macos_samp_files,
             commands::uninstall_macos_samp_files,
             commands::open_in_finder,
-            commands::open_audio_midi_setup,
-            commands::get_audio_output_info,
-            commands::set_audio_output_sample_rate,
-            commands::apply_audio_route_fix,
-            commands::restore_audio_route,
+            commands::get_crossover_icon,
+            commands::identify_game_exe,
             commands::clear_samp_user_cache,
             commands::set_traffic_lights,
             commands::realign_traffic_lights,
@@ -365,12 +362,13 @@ fn setup_tauri_app(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std:
         #[cfg(windows)]
         wine::round_window_corners(&main_window);
 
-        // Hide the native traffic lights before the window is shown so the
-        // loading splash has no window chrome — the frontend reveals them
-        // again once the main UI is ready.
+        // The window opens straight into the launcher at its configured size
+        // (no splash), so the traffic lights are shown from the start, nudged
+        // onto the title row before the first frame.
         #[cfg(target_os = "macos")]
-        commands::set_traffic_lights_visible(&main_window, false);
+        commands::set_traffic_lights_visible(&main_window, true);
         // Always open centred (otherwise macOS may restore an old position).
+        // Nothing resizes the window at start any more, so this is final.
         let _ = main_window.center();
         // Under Wine the window starts hidden and the frontend shows it once it
         // is sized (see tauri_context), so don't show it early there.
@@ -381,6 +379,7 @@ fn setup_tauri_app(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std:
         if show_now {
             let _ = main_window.show();
             let _ = main_window.set_focus();
+            info!("[startup] window shown");
         }
     }
 

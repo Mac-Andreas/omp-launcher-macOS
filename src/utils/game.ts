@@ -22,6 +22,7 @@ import {
 } from "../utils/helpers";
 import { Log } from "./logger";
 import { PING_TIMEOUT_VALUE } from "./query";
+import { useResources, whenResourcesReady } from "./resources";
 import { LATEST_SAMP_VERSION } from "./sampVersionMeta";
 import { sc } from "./sizeScaler";
 import {
@@ -39,10 +40,18 @@ const showOkModal = (title: string, description: string) => {
   });
 };
 
+const gameFilesMissingText = () =>
+  t("game_files_missing_description", {
+    defaultValue:
+      "The launcher couldn't download the SA-MP files. Check your internet connection and try again.",
+  });
+
 const getLocalPath = async (...segments: string[]) =>
   path.join(await path.appLocalDataDir(), ...segments);
 
-const KNOWN_GAME_EXES = ["gta-sa.exe"];
+// gta_sa.exe: 1.0 US (what SA-MP needs) and the Rockstar Games Launcher's;
+// gta-sa.exe: Steam's. Tried after customGameExe, as in samp.rs (game_exe_in).
+const KNOWN_GAME_EXES = ["gta_sa.exe", "gta-sa.exe"];
 
 const candidateExes = () => {
   const { customGameExe } = useSettings.getState();
@@ -60,9 +69,10 @@ export const hasGameExe = async (dirPath: string) => {
 
 export const autoDetectGtasaPath = async (): Promise<string> => {
   try {
-    const { bottleName } = useSettings.getState();
+    const { bottleName, customGameExe } = useSettings.getState();
     const detected: string = await invoke("get_gtasa_path_for_bottle", {
       bottleName,
+      customGameExe,
     });
     if (detected && detected.length) {
       const norm = detected.replace(/\\/g, "/");
@@ -120,6 +130,11 @@ export const prepareSelectedBottleSampFiles = async (targetPath?: string) => {
   const { setSampInstalling } = useGameLaunch.getState();
   setSampInstalling(true);
   try {
+    // The SA-MP files come from the launcher's data folder, which is checked
+    // (and downloaded) in the background from the start.
+    if (!(await whenResourcesReady())) {
+      throw new Error(gameFilesMissingText());
+    }
     const gtasaPath = targetPath || (await getSelectedBottleGamePath());
 
     if (!gtasaPath || !(await hasGameExe(gtasaPath))) {
@@ -353,7 +368,10 @@ const crossOverReadyForFallback = async (
   try {
     const health = await invoke<{ crossover: boolean; game_exe: boolean }>(
       "get_macos_health",
-      { bottleName: useSettings.getState().bottleName }
+      {
+        bottleName: useSettings.getState().bottleName,
+        customGameExe: useSettings.getState().customGameExe,
+      }
     );
     if (!health.crossover) return "no_crossover";
     if (health.game_exe) return "ok";
@@ -390,6 +408,23 @@ export const startGame = async (
     });
     useSettings.getState().addRecentNickname(nickname);
     return;
+  }
+
+  // The game files load in the background from the launcher's start; a join
+  // waits for them, with the launch overlay up (its Cancel stops the join).
+  if (useResources.getState().stage !== "ready") {
+    const { setLaunching } = useGameLaunch.getState();
+    setLaunching(true);
+    const ready = await whenResourcesReady();
+    if (!useGameLaunch.getState().launching) return;
+    setLaunching(false);
+    if (!ready) {
+      showOkModal(
+        t("game_files_missing_title", { defaultValue: "Game files missing" }),
+        gameFilesMissingText()
+      );
+      return;
+    }
   }
 
   // Settings → General → Game: Native (the default) joins with
@@ -580,6 +615,7 @@ export const startGame = async (
                 bottle: string;
               }>("get_macos_health", {
                 bottleName: useSettings.getState().bottleName,
+                customGameExe: useSettings.getState().customGameExe,
               });
               if (!health.crossover) {
                 throw new Error(t("samp_install_need_crossover"));
@@ -709,22 +745,8 @@ export const startGame = async (
         : idealSAMPDllPath;
 
   const { setLaunching, setPaused, setGateOpen } = useGameLaunch.getState();
-  const {
-    debugMode,
-    debugDetailed,
-    audioFix,
-    renderFix,
-    textFix,
-    windowedMode,
-  } = useSettings.getState();
-
-  // The audio route we applied for this launch (default-device switch and/or
-  // our aggregate device), so we can undo it when the game exits. null = we
-  // never changed the route.
-  let routeToRestore: {
-    previousUid: string | null;
-    createdAggregate: boolean;
-  } | null = null;
+  const { debugMode, debugDetailed, textFix, windowedMode } =
+    useSettings.getState();
 
   // macOS audio-abort auto-retry. On Apple Silicon / CrossOver the game
   // intermittently aborts (exit 3) the instant it creates its CoreAudio render
@@ -744,8 +766,7 @@ export const startGame = async (
   const EARLY_CRASH_MS = 20_000;
   let audioRetries = 0;
 
-  // The actual launch. Wrapped so the macOS audio-crash gate below can hold it
-  // behind a prompt and only fire it once the user chooses to continue.
+  // The actual launch. Wrapped so a crash on start can fire it again.
   const doLaunch = async () => {
     setGateOpen(false);
     setPaused(false);
@@ -763,8 +784,6 @@ export const startGame = async (
       customGameExe,
       debug: debugMode,
       debugDetailed: debugMode && debugDetailed,
-      audioFix,
-      renderFix,
       textFix,
       windowedMode,
     })
@@ -812,46 +831,10 @@ export const startGame = async (
         );
         useGameLaunch.getState().setRetry(audioRetries, MAX_AUDIO_RETRIES);
         setLaunching(true);
-        // The crash being retried is CoreAudio's, under the built-in speakers.
-        // Retrying on the same route just crashes again, so keep the safe route
-        // a previous attempt set up (it's restored when the game quits or we
-        // give up), or put one in place now if the speakers are still the output.
-        const relaunch = async () => {
-          if (audioFix && routeToRestore == null) {
-            try {
-              const now = await invoke<{ builtIn: boolean; name: string | null }>("get_audio_output_info");
-              if (now && now.builtIn) {
-                const route = await invoke<{
-                  previousUid: string | null;
-                  routedTo: string;
-                  createdAggregate: boolean;
-                }>("apply_audio_route_fix");
-                routeToRestore = {
-                  previousUid: route.previousUid,
-                  createdAggregate: route.createdAggregate,
-                };
-                Log.info(`[audio_fix] retry ${audioRetries}: audio routed to ${route.routedTo} before relaunching`);
-              }
-            } catch (e) {
-              Log.warn("[audio_fix] route fix before retry failed:", e);
-            }
-          }
-          doLaunch();
-        };
         // Small breather so the OS reaps the dead process and releases the DLLs
         // (run_samp also kills stale game processes on entry).
-        setTimeout(relaunch, 1200);
+        setTimeout(doLaunch, 1200);
         return true;
-      };
-      // Put the user's audio back (the game's gone and we aren't retrying).
-      const restoreRoute = () => {
-        if (routeToRestore != null) {
-          invoke("restore_audio_route", {
-            previousUid: routeToRestore.previousUid,
-            destroyAggregate: routeToRestore.createdAggregate,
-          }).catch(() => {});
-          routeToRestore = null;
-        }
       };
 
       const tick = async () => {
@@ -907,15 +890,6 @@ export const startGame = async (
               }
               const timeOnServer = Math.round(elapsed / 1000);
               telemetryGameLeave(`${server.ip}:${server.port}`, timeOnServer);
-              // Undo the audio route fix (restore the previous default output
-              // device and destroy our aggregate) now that the game has quit.
-              if (routeToRestore != null) {
-                invoke("restore_audio_route", {
-                  previousUid: routeToRestore.previousUid,
-                  destroyAggregate: routeToRestore.createdAggregate,
-                }).catch(() => {});
-                routeToRestore = null;
-              }
             }
           };
           setTimeout(watchExit, 5_000);
@@ -925,7 +899,6 @@ export const startGame = async (
           // Never came up within the window — also the audio abort (it can kill
           // the game before is_game_running ever sees it). Retry, else give up.
           if (retryAudioCrash()) return;
-          restoreRoute();
           setLaunching(false);
           showOkModal(
             t("game_failed_to_start_title"),
@@ -939,122 +912,6 @@ export const startGame = async (
     });
   };
 
-  // macOS audio-crash gate. On CrossOver/recent macOS (Tahoe) the game aborts on
-  // the loading screen when Wine renders to the built-in speaker device — a
-  // CoreAudio bug. Testing proved the sample rate is NOT the trigger (44.1 kHz on
-  // the built-in speakers still crashes); only rendering to a *different* output
-  // device avoids it. So if Audio fix is on and the default output is the
-  // built-in speakers, hold the launch behind a prompt and offer to route Wine
-  // to a safe device. Non-built-in default, Audio fix off, or detection failure
-  // → launch straight away.
-  if (audioFix) {
-    let info: {
-      name: string | null;
-      builtIn: boolean;
-      bluetooth: boolean;
-      sampleRate: number | null;
-    } | null = null;
-    try {
-      info = await invoke("get_audio_output_info");
-    } catch {
-      info = null;
-    }
-
-    if (info && info.builtIn) {
-      // Hold the launch behind the gate (overlay in paused/amber state).
-      setLaunching(true);
-      setPaused(true);
-      setGateOpen(true);
-
-      // Apply the audio route fix (switch to an external device if present, else
-      // our aggregate over the speakers), remember it for restore, then launch.
-      const applyRouteAndLaunch = async () => {
-        try {
-          const route = await invoke<{
-            previousUid: string | null;
-            routedTo: string;
-            createdAggregate: boolean;
-          }>("apply_audio_route_fix");
-          routeToRestore = {
-            previousUid: route.previousUid,
-            createdAggregate: route.createdAggregate,
-          };
-        } catch (e) {
-          Log.warn("[audio_fix] route fix failed:", e);
-          // Couldn't reroute — fall through and launch anyway; worst case it
-          // crashes and the user picks the plug-in-a-device path next time.
-        }
-        doLaunch();
-      };
-
-      const showGate = (current: NonNullable<typeof info>) => {
-        const deviceLabel =
-          current.name ||
-          t("audio_fix_device_generic", { defaultValue: "your output device" });
-
-        showMessageBox({
-          title: t("audio_fix_title", {
-            defaultValue: "Avoiding the audio crash",
-          }),
-          description: [
-            t("audio_fix_detected_device", {
-              device: deviceLabel,
-              defaultValue:
-                "Your Mac's audio is set to {{device}}. On recent macOS the game crashes on the loading screen when it plays through the built-in speakers — it's a CrossOver/macOS bug, not the server. Changing the sample rate does NOT fix it; only using a different output device does.",
-            }),
-            t("audio_fix_route_explain", {
-              defaultValue:
-                "The fix below reroutes the game's audio to a safe device for this session (your speakers still work), then restores everything when you quit. Or plug in AirPods/headphones — that's the most reliable fix.",
-            }),
-          ].join("\n\n"),
-          boxWidth: 480,
-          buttonWidth: 150,
-          // Long labels truncate in the horizontal row — stack them vertically.
-          verticalButtons: true,
-          // Dismissing the gate (X / click outside) cancels the held launch.
-          // Without this the launch overlay's invisible gate backdrop stays up
-          // with no dialog and no cancel path, freezing the whole UI.
-          onClose: () => {
-            setGateOpen(false);
-            setPaused(false);
-            setLaunching(false);
-          },
-          buttons: [
-            {
-              title: t("audio_fix_route_and_launch", {
-                defaultValue: "Launch (experimental fix)",
-              }),
-              hint: t("audio_fix_route_and_launch_hint", {
-                defaultValue:
-                  "Reroutes the game away from the built-in speaker driver (to headphones if plugged in, otherwise through a virtual device wrapping your speakers so you still hear audio), launches, then restores your audio when you quit. Experimental.",
-              }),
-              onPress: () => applyRouteAndLaunch(),
-            },
-            {
-              title: t("audio_fix_open_setup", {
-                defaultValue: "Open Audio MIDI Setup",
-              }),
-              closeOnPress: false,
-              onPress: () => {
-                invoke("open_audio_midi_setup").catch(() => {});
-              },
-            },
-            {
-              title: t("audio_fix_continue_anyway", {
-                defaultValue: "Launch anyway",
-              }),
-              onPress: () => doLaunch(),
-            },
-          ],
-        });
-      };
-
-      showGate(info);
-      return;
-    }
-  }
-
-  // Non-built-in output / no gate needed: launch directly.
   doLaunch();
 };
 

@@ -1,6 +1,13 @@
 import { t } from "i18next";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { StyleProp, StyleSheet, View, ViewStyle } from "react-native";
+import {
+  ActivityIndicator,
+  StyleProp,
+  StyleSheet,
+  View,
+  ViewStyle,
+} from "react-native";
+import Text from "../../../components/Text";
 import BigList from "react-native-big-list";
 import {
   useGenericPersistentState,
@@ -27,6 +34,9 @@ interface IProps {
   // The tab's row-select handler; arrow-key navigation selects through it so
   // the tab's server query restarts like a click would.
   onSelect?: (server: Server) => void;
+  // The list is still being fetched: an empty list says so instead of
+  // looking empty.
+  loading?: boolean;
 }
 
 const ITEM_HEIGHT = sc(39);
@@ -149,6 +159,14 @@ const List = (props: IProps) => {
           renderFooter={null}
           renderHeader={null}
         />
+        {props.loading && props.data.length === 0 && (
+          <View style={styles.loading} pointerEvents="none">
+            <ActivityIndicator size="small" color={theme.textPrimary} />
+            <Text size={2} color={`${theme.textPrimary}99`}>
+              {t("servers_loading", { defaultValue: "Loading servers…" })}
+            </Text>
+          </View>
+        )}
       </ColumnLayoutContext.Provider>
     </View>
   );
@@ -165,6 +183,17 @@ const styles = StyleSheet.create({
   listContent: {
     paddingLeft: LIST_PADDING_LEFT,
     paddingRight: LIST_PADDING_RIGHT,
+  },
+  loading: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: sc(8),
   },
 });
 

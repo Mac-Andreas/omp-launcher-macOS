@@ -33,20 +33,14 @@ interface SettingsPersistentState {
   // Only meaningful while debugMode is on. false = standard (error-level) logs;
   // true = detailed logs that trace everything (large files, slower game).
   debugDetailed: boolean;
-  // macOS audio crash fix (DirectSound emulation + fixed 48kHz/16-bit format).
-  // On by default; turning it off reverts to Wine's default audio negotiation.
-  audioFix: boolean;
-  // macOS render crash fix (wined3d backbuffer offscreen mode, csmt off, pinned
-  // GL version). On by default; steers GTA's D3D8 off the wined3d texture-lock
-  // path that faults under CrossOver. Off reverts to Wine's defaults.
-  renderFix: boolean;
-  // macOS text fix: prefer the bottle's native d3dx9_25.dll for the game exe so
-  // SA-MP's chat / textdraw text renders without Wine's grainy glyph edges. On
-  // by default; off reverts to Wine's builtin d3dx9.
+  // macOS text fix (Settings → CrossOver): ClearType font smoothing in the
+  // bottle and Wine's builtin d3dx9_25 for the game exe, so SA-MP's chat /
+  // textdraw text renders without grainy glyph edges (injector.rs). On by
+  // default; off reverts to the bottle's grayscale defaults.
   textFix: boolean;
-  // macOS windowed mode: inject omp-windowedmode (borderless by default) so the
-  // game skips the exclusive-fullscreen D3D mode-set that is unstable under
-  // CrossOver. On by default.
+  // macOS windowed mode (Settings → CrossOver): inject omp-windowedmode as a
+  // bordered window so the game skips the exclusive-fullscreen D3D mode-set
+  // that is unstable under CrossOver. On by default.
   windowedMode: boolean;
   // Auto-retry after a crash (Settings → CrossOver): when the game dies while
   // it's starting - on macOS that's usually CrossOver's intermittent CoreAudio
@@ -73,8 +67,6 @@ interface SettingsPersistentState {
   setInjectorVersion: (version: string) => void;
   setDebugMode: (enabled: boolean) => void;
   setDebugDetailed: (enabled: boolean) => void;
-  setAudioFix: (enabled: boolean) => void;
-  setRenderFix: (enabled: boolean) => void;
   setTextFix: (enabled: boolean) => void;
   setWindowedMode: (enabled: boolean) => void;
   setAutoRetry: (enabled: boolean) => void;
@@ -99,8 +91,6 @@ const useSettings = create<SettingsPersistentState>()(
       injectorVersion: "",
       debugMode: false,
       debugDetailed: false,
-      audioFix: true,
-      renderFix: true,
       textFix: true,
       windowedMode: true,
       autoRetry: true,
@@ -133,8 +123,6 @@ const useSettings = create<SettingsPersistentState>()(
       setInjectorVersion: (version) => set({ injectorVersion: version }),
       setDebugMode: (enabled) => set({ debugMode: enabled }),
       setDebugDetailed: (enabled) => set({ debugDetailed: enabled }),
-      setAudioFix: (enabled) => set({ audioFix: enabled }),
-      setRenderFix: (enabled) => set({ renderFix: enabled }),
       setTextFix: (enabled) => set({ textFix: enabled }),
       setWindowedMode: (enabled) => set({ windowedMode: enabled }),
       setAutoRetry: (enabled) => set({ autoRetry: enabled }),
@@ -147,10 +135,17 @@ const useSettings = create<SettingsPersistentState>()(
       storage: createJSONStorage(() => stateStorage),
       // 1: the Game choice. Everyone starts on Native (CrossOver is a click
       // away in Settings → General).
-      version: 1,
+      // 2: Audio fix and Render fix are gone (the launch undoes what they left
+      // in the bottle: injector.rs, revert_old_wine_fixes).
+      version: 2,
       migrate: (persisted, version) => {
-        const state = (persisted ?? {}) as Partial<SettingsPersistentState>;
+        const state = (persisted ?? {}) as Partial<SettingsPersistentState> &
+          Record<string, unknown>;
         if (version < 1) state.game = "native";
+        if (version < 2) {
+          delete state.audioFix;
+          delete state.renderFix;
+        }
         return state as SettingsPersistentState;
       },
     }

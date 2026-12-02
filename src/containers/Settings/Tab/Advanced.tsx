@@ -90,6 +90,7 @@ const Advanced = () => {
     try {
       const gtaPath: string = await invoke("get_gtasa_path_for_bottle", {
         bottleName,
+        customGameExe,
       });
       if (gtaPath.length) {
         const newPath = gtaPath.replace(/\\/g, "/");

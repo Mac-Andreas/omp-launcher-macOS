@@ -85,7 +85,7 @@ fn stage_injector(game_dir: &Path, downloaded: Option<&Path>) -> Result<PathBuf>
     Ok(dest)
 }
 
-// Windowed mode (Beta → Windowed mode, on by default): ThirteenAG's
+// Windowed mode (Settings → CrossOver → Windowed mode, on by default): ThirteenAG's
 // WindowedMode packaged as a plain DLL (github.com/Mac-Andreas/omp-windowedmode).
 // GTA SA's true fullscreen does an exclusive D3D mode-set that is unstable under
 // CrossOver; the DLL keeps the device windowed, here as a normal bordered
@@ -389,10 +389,9 @@ fn restore_vorbis_proxy(game_dir: &Path) {
 // module-named backtrace — Wine dumps that unconditionally, regardless of
 // WINEDEBUG. DETAILED turns those traces back on plus module/dll/process
 // tracking: large files and a slower game, but a full trail of everything.
-// The mmdevapi assert(!status) crash is now identified (CoreAudio rejecting the
-// negotiated buffer format/period — see the Audio fix below), so STANDARD no
-// longer force-traces +mmdevapi,+coreaudio: those flooded logs to >1GB/session.
-// DETAILED still enables them for anyone diagnosing a new audio failure.
+// STANDARD doesn't force-trace +mmdevapi,+coreaudio (the mmdevapi
+// assert(!status) audio crash): those flooded logs to >1GB/session. DETAILED
+// still enables them for anyone diagnosing an audio failure.
 #[cfg(not(target_os = "windows"))]
 const STANDARD_WINE_CHANNELS: &str = "err+all,fixme-all,warn-all,trace-all";
 #[cfg(not(target_os = "windows"))]
@@ -502,6 +501,126 @@ fn launch_still_wanted(gen: u64) -> Result<()> {
     Ok(())
 }
 
+// The Audio fix and the Render fix (Settings → CrossOver, removed in
+// 1.7.0-arm-beta.4) wrote these values into the bottle on each launch; turning
+// either off deleted them again, so Wine used its defaults. With the fixes gone
+// a bottle that still has them gets the same: each value still holding what
+// the fix wrote (as user.reg spells it) is deleted. Once per bottle: the
+// bottles done are listed in the launcher's data folder.
+#[cfg(not(target_os = "windows"))]
+const OLD_WINE_FIX_VALUES: &[(&str, &str, &str)] = &[
+    // Audio fix: DirectSound emulation at a fixed 48 kHz / 16-bit format.
+    ("Software\\Wine\\DirectSound", "HardwareAcceleration", "\"Emulation\""),
+    ("Software\\Wine\\DirectSound", "DefaultSampleRate", "\"48000\""),
+    ("Software\\Wine\\DirectSound", "DefaultBitsPerSample", "\"16\""),
+    // Render fix: wined3d's backbuffer offscreen mode, no CSMT, GL 3.2.
+    ("Software\\Wine\\Direct3D", "OffscreenRenderingMode", "\"backbuffer\""),
+    ("Software\\Wine\\Direct3D", "csmt", "dword:00000000"),
+    ("Software\\Wine\\Direct3D", "MaxVersionGL", "dword:00030002"),
+];
+#[cfg(not(target_os = "windows"))]
+const OLD_WINE_FIXES_DONE: &str = "wine-fixes-reverted.txt";
+
+// The (key, value) pairs of OLD_WINE_FIX_VALUES a bottle's user.reg still has.
+#[cfg(not(target_os = "windows"))]
+fn old_wine_fix_values(user_reg: &str) -> Vec<(&'static str, &'static str)> {
+    let mut found = Vec::new();
+    let mut section = String::new();
+    for line in user_reg.lines().map(str::trim) {
+        // [Software\\Wine\\Direct3D] 1796212621
+        if let Some(rest) = line.strip_prefix('[') {
+            section = rest.split(']').next().unwrap_or("").replace("\\\\", "\\");
+            continue;
+        }
+        // "csmt"=dword:00000000
+        let Some((name, data)) = line.strip_prefix('"').and_then(|l| l.split_once("\"=")) else {
+            continue;
+        };
+        for &(key, value, wrote) in OLD_WINE_FIX_VALUES {
+            if section.eq_ignore_ascii_case(key)
+                && name.eq_ignore_ascii_case(value)
+                && data.eq_ignore_ascii_case(wrote)
+            {
+                found.push((key, value));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+fn revert_old_wine_fixes(prefix: &Path, reg_del: &dyn Fn(&str, &str)) {
+    use std::io::Write;
+    let Some(done_file) =
+        dirs_next::data_local_dir().map(|d| d.join(DATA_DIR_NAME).join(OLD_WINE_FIXES_DONE))
+    else {
+        return;
+    };
+    let bottle = prefix.to_string_lossy().to_string();
+    let done = std::fs::read_to_string(&done_file).unwrap_or_default();
+    if done.lines().any(|l| l == bottle) {
+        return;
+    }
+    let user_reg = std::fs::read(prefix.join("user.reg")).unwrap_or_default();
+    let values = old_wine_fix_values(&String::from_utf8_lossy(&user_reg));
+    for (key, value) in &values {
+        reg_del(&format!("HKCU\\{}", key), value);
+    }
+    info!(
+        "[run_samp] old Audio fix / Render fix values reverted in this bottle: {}",
+        values.len()
+    );
+    let _ = std::fs::create_dir_all(done_file.parent().unwrap_or(Path::new(".")));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&done_file)
+    {
+        let _ = writeln!(f, "{}", bottle);
+    }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod old_wine_fix_tests {
+    use super::old_wine_fix_values;
+
+    #[test]
+    fn finds_only_the_values_the_fixes_wrote() {
+        let reg = "WINE REGISTRY Version 2\n\
+            [Software\\\\Wine\\\\Direct3D] 1796212621\n\
+            #time=1dd82543d8e4afc\n\
+            \"cb_access_map_w\"=dword:00000001\n\
+            \"csmt\"=dword:00000000\n\
+            \"MaxVersionGL\"=dword:00040006\n\
+            \"OffscreenRenderingMode\"=\"backbuffer\"\n\
+            \n\
+            [Software\\\\Wine\\\\DirectSound] 1796212621\n\
+            \"DefaultBitsPerSample\"=\"16\"\n\
+            \"DefaultSampleRate\"=\"48000\"\n\
+            \"HardwareAcceleration\"=\"Emulation\"\n\
+            \n\
+            [Software\\\\Wine\\\\Drivers] 1796212621\n\
+            \"Audio\"=\"coreaudio\"\n\
+            \"csmt\"=dword:00000000\n";
+        let found = old_wine_fix_values(reg);
+        assert_eq!(
+            found,
+            vec![
+                ("Software\\Wine\\Direct3D", "csmt"),
+                ("Software\\Wine\\Direct3D", "OffscreenRenderingMode"),
+                ("Software\\Wine\\DirectSound", "DefaultBitsPerSample"),
+                ("Software\\Wine\\DirectSound", "DefaultSampleRate"),
+                ("Software\\Wine\\DirectSound", "HardwareAcceleration"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clean_bottle_has_none() {
+        assert!(old_wine_fix_values("[Software\\\\Wine\\\\Direct3D] 1\n\"cb_access_map_w\"=dword:00000001\n").is_empty());
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub async fn run_samp(
     name: &str,
@@ -515,8 +634,6 @@ pub async fn run_samp(
     injector_path: Option<&Path>,
     debug: bool,
     detailed: bool,
-    audio_fix: bool,
-    render_fix: bool,
     text_fix: bool,
     windowed_mode: bool,
 ) -> Result<()> {
@@ -544,19 +661,21 @@ pub async fn run_samp(
         // Give the OS a moment to reap them and release file locks.
         std::thread::sleep(std::time::Duration::from_millis(1200));
     }
+    // The removed Audio fix may have left its aggregate sound device behind.
+    #[cfg(target_os = "macos")]
+    crate::audio::remove_leftover_aggregate();
 
-    let exe_name = if !custom_game_exe.is_empty() {
-        custom_game_exe.to_string()
-    } else {
-        GTA_SA_EXECUTABLE_ALT.to_string()
-    };
-    let exe_path = game_dir.join(&exe_name);
-    if !exe_path.is_file() {
-        return Err(LauncherError::NotFound(format!(
-            "Game executable not found: {}",
-            exe_path.display()
-        )));
-    }
+    // customGameExe, else gta_sa.exe, else gta-sa.exe.
+    let exe_path = crate::samp::game_exe_in(&game_dir, custom_game_exe).ok_or_else(|| {
+        LauncherError::NotFound(format!(
+            "Game executable not found in {}",
+            game_dir.display()
+        ))
+    })?;
+    let exe_name = exe_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
 
     // Place the chosen client DLLs next to the exe so the injector can find
     // them by their canonical Windows paths inside the bottle.
@@ -613,7 +732,7 @@ pub async fn run_samp(
     // left-over proxy can't double-inject with the external injector.
     if debug {
         stage_vorbis_proxy(&game_dir)?;
-        // The proxy loads windowedmode.dll first (when it's been placed: Beta -> Windowed
+        // The proxy loads windowedmode.dll first (when it's been placed: Windowed
         // mode). Without the windowed DLL here, GTA came up full screen at its fallback
         // mode (the saved one is reset for windowed).
         if windowed_mode {
@@ -735,50 +854,15 @@ pub async fn run_samp(
     }
     reg("HKCU\\Software\\SAMP", "PlayerName", name);
 
-    // Audio fix (Advanced → Audio fix, on by default). GTA SA aborts the whole
-    // process (exit 3) when Wine's mmdevapi hits assert(!status) negotiating an
-    // audio format CoreAudio rejects — a frequent, intermittent crash on macOS.
-    // Forcing DirectSound to software emulation at a fixed 48kHz/16-bit format
-    // (which every built-in Mac output supports) keeps the game off that failing
-    // path. Audio must be a real driver regardless: with it empty the game
-    // refuses to start ("cannot find Audio card installed"). When the user
-    // reverts the fix we delete those DirectSound values so Wine negotiates the
-    // format itself (i.e. back to the crashy default) for comparison.
+    // Audio must be a real driver: with it empty the game refuses to start
+    // ("cannot find Audio card installed").
     reg("HKCU\\Software\\Wine\\Drivers", "Audio", "coreaudio");
-    if audio_fix {
-        reg("HKCU\\Software\\Wine\\DirectSound", "HardwareAcceleration", "Emulation");
-        reg("HKCU\\Software\\Wine\\DirectSound", "DefaultSampleRate", "48000");
-        reg("HKCU\\Software\\Wine\\DirectSound", "DefaultBitsPerSample", "16");
-    } else {
-        reg_del("HKCU\\Software\\Wine\\DirectSound", "HardwareAcceleration");
-        reg_del("HKCU\\Software\\Wine\\DirectSound", "DefaultSampleRate");
-        reg_del("HKCU\\Software\\Wine\\DirectSound", "DefaultBitsPerSample");
-    }
 
-    // Render fix (Beta → Render fix). GTA SA is a Direct3D8 game; under Wine its
-    // D3D8 calls go through wined3d's GL backend. The recurring texture crash —
-    // an access violation deep in wined3d (0x7Bxxxxxx) while the game locks a
-    // surface into mapped/write-combined GPU memory (a 0xBCF4xxxx pointer in the
-    // EAX/EDX of the dump) — happens on the FBO offscreen-rendering path. Two
-    // wined3d registry knobs steer it off that path:
-    //   OffscreenRenderingMode=backbuffer — render to the backbuffer instead of
-    //     FBO-backed textures, the codepath that faults on the lock.
-    //   csmt=0 — disable the command-stream multithreading that races the lock
-    //     under heavy texture churn (the open.mp client streams many textures).
-    // We also pin MaxVersionGL so the backend doesn't pick a core-profile path
-    // GTA's fixed-function D3D8 emulation mishandles. Turning the fix off deletes
-    // these so wined3d returns to its (crashy on this hardware) defaults.
-    if render_fix {
-        reg("HKCU\\Software\\Wine\\Direct3D", "OffscreenRenderingMode", "backbuffer");
-        reg_dword("HKCU\\Software\\Wine\\Direct3D", "csmt", "0");
-        reg_dword("HKCU\\Software\\Wine\\Direct3D", "MaxVersionGL", "0x00030002");
-    } else {
-        reg_del("HKCU\\Software\\Wine\\Direct3D", "OffscreenRenderingMode");
-        reg_del("HKCU\\Software\\Wine\\Direct3D", "csmt");
-        reg_del("HKCU\\Software\\Wine\\Direct3D", "MaxVersionGL");
-    }
+    // The removed Audio fix and Render fix left values in the bottle: delete
+    // them (once per bottle), so the game runs with Wine's defaults.
+    revert_old_wine_fixes(&pfx, &reg_del);
 
-    // Text fix (Beta → Text fix). SA-MP draws chat, dialogs and textdraws with
+    // Text fix (Settings → CrossOver). SA-MP draws chat, dialogs and textdraws with
     // ID3DXFont from d3dx9_25.dll (D3DXCreateFont, small bold Arial), which
     // rasterises glyphs through GDI with the system font smoothing. The bottle
     // defaults to plain grayscale smoothing (FontSmoothingType=1), and Arial's
@@ -929,8 +1013,6 @@ pub async fn run_samp(
     _injector_path: Option<&std::path::Path>,
     _debug: bool,
     _detailed: bool,
-    _audio_fix: bool,
-    _render_fix: bool,
     _text_fix: bool,
     _windowed_mode: bool,
 ) -> Result<()> {

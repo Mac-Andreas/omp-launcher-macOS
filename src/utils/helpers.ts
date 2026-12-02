@@ -9,7 +9,7 @@ import {
 } from "../api/apis";
 import { useAppState } from "../states/app";
 import { useMessageBox } from "../states/messageModal";
-import { usePersistentServers } from "../states/servers";
+import { usePersistentServers, useServers } from "../states/servers";
 import { chunk } from "./array";
 import { Log } from "./logger";
 import { PING_TIMEOUT_VALUE, queryServer } from "./query";
@@ -89,6 +89,7 @@ const updateServersInBatches = (
 export const fetchServers = async (cached: boolean = true): Promise<void> => {
   if (!cached) return;
 
+  useServers.getState().setLoading(true);
   try {
     const { getCachedList } = await import("../api/apis");
 
@@ -109,6 +110,8 @@ export const fetchServers = async (cached: boolean = true): Promise<void> => {
     }
   } catch (error) {
     Log.error("Failed to fetch servers:", error);
+  } finally {
+    useServers.getState().setLoading(false);
   }
 };
 
@@ -432,30 +435,6 @@ export const checkLanguage = (
   return languageFilter.keywords.some((keyword) =>
     normalizedLang.includes(keyword.toLowerCase())
   );
-};
-
-export const formatBytes = (bytes: number, decimals = 2): string => {
-  if (bytes === 0) return "0 Bytes";
-  if (bytes < 0) return "Invalid";
-
-  const k = 1024;
-  const sizes = [
-    "Bytes",
-    "KB",
-    "MB",
-    "GB",
-    "TB",
-    "PB",
-    "EB",
-    "ZB",
-    "YB",
-  ] as const;
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-  if (i >= sizes.length) return "Too Large";
-
-  const value = bytes / Math.pow(k, i);
-  return `${parseFloat(value.toFixed(decimals))} ${sizes[i]}`;
 };
 
 export const getSampVersions = (): readonly SAMPDLLVersions[] => {

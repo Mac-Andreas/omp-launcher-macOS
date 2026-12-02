@@ -9,7 +9,7 @@ import ServerItem from "./../Item";
 
 const Internet = () => {
   const { startQuery, stopQuery } = useQuery();
-  const { selected, servers, setSelected } = useServers();
+  const { selected, servers, setSelected, loading } = useServers();
   const { searchData } = useGenericTempState();
 
   useEffect(() => {
@@ -38,6 +38,7 @@ const Internet = () => {
   return (
     <List
       data={list}
+      loading={loading}
       onSelect={onSelect}
       renderItem={(item, index) => (
         <ServerItem

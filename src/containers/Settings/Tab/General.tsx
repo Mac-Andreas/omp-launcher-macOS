@@ -14,30 +14,16 @@ import Text from "../../../components/Text";
 import ThemedDropdown from "../../../components/ThemedDropdown";
 import { images } from "../../../constants/images";
 import { useAppState } from "../../../states/app";
-import { useGameLaunch } from "../../../states/gameLaunch";
 import { useMessageBox } from "../../../states/messageModal";
 import { GameChoice, useSettings } from "../../../states/settings";
 import { ThemeColors } from "../../../constants/theme";
 import { useTheme } from "../../../states/theme";
-import {
-  clearSampUserCache,
-  detectInstalledSampVersion,
-  prepareSelectedBottleSampFiles,
-  uninstallSelectedBottleSampFiles,
-} from "../../../utils/game";
-import {
-  fetchUpdateInfo,
-  getSampVersionFromName,
-  getSampVersionName,
-} from "../../../utils/helpers";
-import {
-  buildSampVersionDropdownItems,
-  LATEST_SAMP_VERSION,
-} from "../../../utils/sampVersionMeta";
+import { fetchUpdateInfo } from "../../../utils/helpers";
 import { sc } from "../../../utils/sizeScaler";
 import { stateStorage } from "../../../utils/stateStorage";
-import { SAMPDLLVersions } from "../../../utils/types";
+import SampVersion from "./SampVersion";
 import {
+  ACTION_RED,
   dotColor,
   MacosHealth,
   NativeGame,
@@ -47,18 +33,11 @@ import {
   ToggleRow,
 } from "./shared";
 
-type DetectedVersion = Awaited<ReturnType<typeof detectInstalledSampVersion>>;
-
-const DONE_DISPLAY_MS = 3000;
 // How long the Re-check result stays up; the button is unclickable meanwhile
 // so it can't be spammed.
 const RECHECK_COOLDOWN_MS = 5000;
 
 type RecheckPhase = "idle" | "checking" | "result";
-
-// Toned-down solid action colours (the neon #3FB950 / #E5534B read too bright).
-const ACTION_GREEN = "#3C9A54";
-const ACTION_RED = "#C24B43";
 
 const parseArmVersion = (v: string): number[] | null => {
   // beta < arm < plain stable, so a beta tag never out-ranks the matching stable arm tag
@@ -124,15 +103,14 @@ const BetaInfoButton = ({ theme }: { theme: ThemeColors }) => {
 };
 
 // Settings → General: which game plays (Native, the default, or CrossOver),
-// the native game's status, the SA-MP version, debug logging, launcher reset
-// and version info. CrossOver's own status and switches are in the CrossOver
-// tab, shown when CrossOver is the game.
+// the native game's status, the SA-MP version (Native only), debug logging,
+// launcher reset and version info. CrossOver's own status, the SA-MP version
+// and its switches are in the CrossOver tab, shown when CrossOver is the game.
 const General = () => {
   const { theme } = useTheme();
   const {
     bottleName,
-    sampVersion,
-    setSampVersion,
+    customGameExe,
     game,
     setGame,
     gtasaPath,
@@ -144,19 +122,12 @@ const General = () => {
   const { showMessageBox } = useMessageBox();
   const { updateInfo, nativeAppVersion, upstreamLauncherVersion } =
     useAppState();
-  const sampInstalling = useGameLaunch((s) => s.sampInstalling);
 
   const [health, setHealth] = useState<MacosHealth | undefined>(undefined);
   const [native, setNative] = useState<NativeGame | undefined>(undefined);
-  const [sampDetected, setSampDetected] = useState<DetectedVersion | undefined>(
-    undefined
-  );
-  const [busy, setBusy] = useState(false);
-  const [justDone, setJustDone] = useState(false);
-  const [uninstalling, setUninstalling] = useState(false);
-  const [clearingCache, setClearingCache] = useState(false);
   const [recheckPhase, setRecheckPhase] = useState<RecheckPhase>("idle");
-  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Bumped by Re-check: the SA-MP Version tile looks at the folder again.
+  const [recheckCount, setRecheckCount] = useState(0);
   const recheckResultTimer = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -165,46 +136,21 @@ const General = () => {
     const nativeCheck = invoke<NativeGame>("get_native_game")
       .then(setNative)
       .catch(() => setNative(undefined));
-    const bottleCheck = invoke<MacosHealth>("get_macos_health", { bottleName })
-      .then(async (h) => {
-        setHealth(h);
-        if (h.game_exe && h.game_path) {
-          try {
-            setSampDetected(await detectInstalledSampVersion(h.game_path));
-          } catch {
-            setSampDetected("none");
-          }
-        } else {
-          setSampDetected("none");
-        }
-      })
-      .catch(() => {
-        setHealth(undefined);
-        setSampDetected(undefined);
-      });
+    const bottleCheck = invoke<MacosHealth>("get_macos_health", {
+      bottleName,
+      customGameExe,
+    })
+      .then(setHealth)
+      .catch(() => setHealth(undefined));
     return Promise.all([nativeCheck, bottleCheck]);
-  }, [bottleName]);
+  }, [bottleName, customGameExe]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    if (sampVersion !== "custom") return;
-    if (
-      sampDetected &&
-      sampDetected !== "none" &&
-      sampDetected !== "custom"
-    ) {
-      setSampVersion(sampDetected as SAMPDLLVersions);
-    } else if (sampDetected === undefined || sampDetected === "none") {
-      setSampVersion(LATEST_SAMP_VERSION);
-    }
-  }, [sampVersion, sampDetected, setSampVersion]);
-
   useEffect(
     () => () => {
-      if (doneTimer.current) clearTimeout(doneTimer.current);
       if (recheckResultTimer.current) clearTimeout(recheckResultTimer.current);
     },
     []
@@ -216,6 +162,7 @@ const General = () => {
   const handleRecheck = async () => {
     if (recheckPhase !== "idle") return;
     setRecheckPhase("checking");
+    setRecheckCount((n) => n + 1);
     await Promise.all([refresh(), fetchUpdateInfo(false).catch(() => {})]);
     setRecheckPhase("result");
     recheckResultTimer.current = setTimeout(
@@ -226,8 +173,6 @@ const General = () => {
 
   const isNative = game !== "crossover";
   const gamePath = health?.game_exe ? health.game_path || "" : "";
-  const installed =
-    sampDetected !== undefined && sampDetected !== "none";
 
   const updateAvailable =
     updateInfo &&
@@ -266,132 +211,6 @@ const General = () => {
     );
   };
 
-  const finishInstall = () => {
-    setJustDone(true);
-    doneTimer.current = setTimeout(() => {
-      setJustDone(false);
-      refresh();
-    }, DONE_DISPLAY_MS);
-  };
-
-  const installSamp = async () => {
-    if (!gamePath || busy || justDone || sampInstalling) return;
-    try {
-      setBusy(true);
-      const startedAt = Date.now();
-      await prepareSelectedBottleSampFiles(gamePath);
-      // Don't flip to "Installed" the instant the copy returns — keep the
-      // spinner until the samp.dll is actually detectable on disk. Poll a few
-      // times (fs writes can lag a moment) before trusting it.
-      let v: DetectedVersion = "none";
-      for (let i = 0; i < 12 && v === "none"; i++) {
-        try {
-          v = await detectInstalledSampVersion(gamePath);
-        } catch {
-          v = "none";
-        }
-        if (v === "none") await new Promise((r) => setTimeout(r, 300));
-      }
-      // Hold spinner for a minimum visible window — copy can return near-
-      // instantly and a 50ms flicker reads as "did nothing happen?".
-      const MIN_INSTALL_MS = 4000;
-      const elapsed = Date.now() - startedAt;
-      if (elapsed < MIN_INSTALL_MS) {
-        await new Promise((r) => setTimeout(r, MIN_INSTALL_MS - elapsed));
-      }
-      setSampDetected(v);
-      setBusy(false);
-      if (v !== "none") {
-        finishInstall();
-      } else {
-        showMessageBox({
-          title: t("samp_setup_failed_title"),
-          description: t("settings_samp_verify_failed", {
-            defaultValue:
-              "Files were copied but no SA-MP version could be detected afterwards.",
-          }),
-          boxWidth: 420,
-          buttons: [{ title: t("close"), onPress: () => {} }],
-        });
-      }
-    } catch (error) {
-      setBusy(false);
-      refresh();
-      showMessageBox({
-        title: t("samp_setup_failed_title"),
-        description: String(error),
-        boxWidth: 420,
-        buttons: [{ title: t("close"), onPress: () => {} }],
-      });
-    }
-  };
-
-  const handleUninstall = () => {
-    if (!gamePath || uninstalling) return;
-    showMessageBox({
-      title: t("settings_danger_uninstall_confirm_title", {
-        defaultValue: "Uninstall SA-MP?",
-      }),
-      description: t("settings_danger_uninstall_confirm_desc", {
-        defaultValue:
-          "Removes the SA-MP client files this launcher added and reverts changes to the game folder.",
-      }),
-      boxWidth: 420,
-      buttons: [
-        {
-          title: t("settings_uninstall_confirm_btn", { defaultValue: "Uninstall" }),
-          onPress: async () => {
-            try {
-              setUninstalling(true);
-              await uninstallSelectedBottleSampFiles(gamePath);
-            } catch (error) {
-              showMessageBox({
-                title: t("samp_uninstall_failed_title"),
-                description: String(error),
-                boxWidth: 420,
-                buttons: [{ title: t("close"), onPress: () => {} }],
-              });
-            } finally {
-              setUninstalling(false);
-              refresh();
-            }
-          },
-        },
-        { title: t("cancel"), onPress: () => {} },
-      ],
-    });
-  };
-
-  const handleClearCache = async () => {
-    if (clearingCache) return;
-    try {
-      setClearingCache(true);
-      await clearSampUserCache();
-      showMessageBox({
-        title: t("settings_danger_cache_done_title", {
-          defaultValue: "Cache cleared",
-        }),
-        description: t("settings_danger_cache_done_desc", {
-          defaultValue:
-            "SA-MP / open.mp config, chat logs, client settings and debug logs were removed.",
-        }),
-        boxWidth: 420,
-        buttons: [{ title: t("close"), onPress: () => {} }],
-      });
-    } catch (error) {
-      showMessageBox({
-        title: t("settings_danger_cache_failed_title", {
-          defaultValue: "Could not clear cache",
-        }),
-        description: String(error),
-        boxWidth: 420,
-        buttons: [{ title: t("close"), onPress: () => {} }],
-      });
-    } finally {
-      setClearingCache(false);
-    }
-  };
-
   const handleReset = () => {
     showMessageBox({
       title: t("settings_danger_reset_confirm_title", {
@@ -416,101 +235,6 @@ const General = () => {
         { title: t("cancel"), onPress: () => {} },
       ],
     });
-  };
-
-  const detectedLabel =
-    sampDetected === undefined
-      ? "…"
-      : sampDetected === "none"
-      ? t("settings_status_samp_not_found", { defaultValue: "Not found" })
-      : sampDetected === "custom"
-      ? t("settings_samp_custom", { defaultValue: "Custom samp.dll" })
-      : getSampVersionName(sampDetected as SAMPDLLVersions);
-
-  // Pointing the dropdown at the version already in the game folder turns the
-  // button into a disabled green "Already installed" chip rather than offering
-  // a redundant reinstall.
-  const selectedMatchesInstalled =
-    installed &&
-    sampDetected !== "custom" &&
-    sampVersion !== "custom" &&
-    sampVersion === sampDetected;
-
-  const renderSampAction = () => {
-    const running = busy || sampInstalling;
-
-    if (running) {
-      return (
-        <View style={[styles.sampButton, { backgroundColor: ACTION_GREEN }]}>
-          <View style={styles.btnRow}>
-            <ActivityIndicator size="small" color="#FFFFFF" />
-            <Text semibold color="#FFFFFF" size={1}>
-              {t("settings_installing_samp_files", {
-                defaultValue: "Installing…",
-              })}
-            </Text>
-          </View>
-        </View>
-      );
-    }
-
-    if (justDone) {
-      return (
-        <View style={[styles.sampButton, { backgroundColor: "#4A4A4F" }]}>
-          <Text semibold color="#FFFFFF" size={1}>
-            {`✓  ${t("settings_samp_installed_done", { defaultValue: "Done" })}`}
-          </Text>
-        </View>
-      );
-    }
-
-    // The picked version is already on disk → the slot becomes Uninstall
-    // (no redundant disabled "Installed" button).
-    if (selectedMatchesInstalled) {
-      return (
-        <TouchableOpacity
-          disabled={uninstalling}
-          onPress={handleUninstall}
-          style={[styles.sampButton, { backgroundColor: ACTION_RED }]}
-        >
-          {uninstalling ? (
-            <View style={styles.btnRow}>
-              <ActivityIndicator size="small" color="#FFFFFF" />
-              <Text semibold color="#FFFFFF" size={1}>
-                {t("settings_danger_uninstalling", {
-                  defaultValue: "Uninstalling…",
-                })}
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.btnRow}>
-              <Icon svg image={images.icons.trash} size={sc(13)} color="#FFFFFF" />
-              <Text semibold color="#FFFFFF" size={1}>
-                {t("settings_uninstall_samp_files", { defaultValue: "Uninstall" })}
-              </Text>
-            </View>
-          )}
-        </TouchableOpacity>
-      );
-    }
-
-    // Clean slot → Install; different version picked → Reinstall.
-    return (
-      <TouchableOpacity
-        disabled={!gamePath}
-        onPress={installSamp}
-        style={[
-          styles.sampButton,
-          { backgroundColor: !gamePath ? "#666666" : ACTION_GREEN, opacity: !gamePath ? 0.65 : 1 },
-        ]}
-      >
-        <Text semibold color="#FFFFFF" size={1}>
-          {installed
-            ? t("settings_reinstall_samp_files", { defaultValue: "Reinstall" })
-            : t("settings_install_samp_files", { defaultValue: "Install" })}
-        </Text>
-      </TouchableOpacity>
-    );
   };
 
   const renderRecheckButton = () => {
@@ -688,16 +412,6 @@ const General = () => {
     );
   };
 
-  const sampMeta = (() => {
-    const installedSamp =
-      sampDetected !== undefined &&
-      sampDetected !== "none" &&
-      sampDetected !== "custom"
-        ? (sampDetected as SAMPDLLVersions)
-        : undefined;
-    return buildSampVersionDropdownItems(installedSamp);
-  })();
-
   return (
     <ScrollView
       style={{ flex: 1 }}
@@ -722,27 +436,45 @@ const General = () => {
             },
           ]}
         >
+          {/* Title and status on the left, the dropdown centred on the right. */}
           <View style={styles.tileHead}>
-            <View style={styles.tileHeadLeft}>
-              <View
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: isNative
-                      ? dotColor(
-                          !!native?.found && !!native.multiplayer,
-                          native === undefined
-                        )
-                      : dotColor(
-                          !!health?.crossover && !!gamePath,
-                          health === undefined
-                        ),
-                  },
-                ]}
-              />
-              <Text semibold size={2} color={theme.textPrimary}>
-                {t("settings_game_title", { defaultValue: "Game" })}
-              </Text>
+            <View style={styles.tileText}>
+              <View style={styles.tileHeadLeft}>
+                <View
+                  style={[
+                    styles.dot,
+                    {
+                      backgroundColor: isNative
+                        ? dotColor(
+                            !!native?.found && !!native.multiplayer,
+                            native === undefined
+                          )
+                        : dotColor(
+                            !!health?.crossover && !!gamePath,
+                            health === undefined
+                          ),
+                    },
+                  ]}
+                />
+                <Text semibold size={2} color={theme.textPrimary}>
+                  {t("settings_game_title", { defaultValue: "Game" })}
+                </Text>
+              </View>
+              {isNative ? (
+                renderNativeStatus()
+              ) : (
+                <Text
+                  size={1}
+                  color={`${theme.textPrimary}88`}
+                  numberOfLines={2}
+                  style={styles.tileTextSub}
+                >
+                  {t("settings_game_crossover_help", {
+                    defaultValue:
+                      "GTA San Andreas in a CrossOver bottle (Wine). Its status and settings are in the CrossOver tab.",
+                  })}
+                </Text>
+              )}
             </View>
             <View style={styles.gameDropdown}>
               <ThemedDropdown
@@ -754,143 +486,17 @@ const General = () => {
               />
             </View>
           </View>
-          {isNative ? (
-            renderNativeStatus()
-          ) : (
-            <Text
-              size={1}
-              color={`${theme.textPrimary}88`}
-              numberOfLines={2}
-              style={styles.tileSub}
-            >
-              {t("settings_game_crossover_help", {
-                defaultValue:
-                  "GTA San Andreas in a CrossOver bottle (Wine). Its status and settings are in the CrossOver tab.",
-              })}
-            </Text>
-          )}
         </View>
 
-        {/* ── SA-MP ───────────────────────────────────────────────── */}
-        <View
-          style={[
-            styles.tile,
-            {
-              borderColor: `${theme.textPrimary}14`,
-              backgroundColor: theme.itemBackgroundColor,
-              zIndex: 20,
-            },
-          ]}
-        >
-          <View style={styles.tileHead}>
-            <View style={styles.tileHeadLeft}>
-              <View
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: dotColor(
-                      installed,
-                      sampDetected === undefined || (isNative && !gamePath)
-                    ),
-                  },
-                ]}
-              />
-              <Text semibold size={2} color={theme.textPrimary}>
-                {t("settings_status_samp", { defaultValue: "SA-MP" })}
-              </Text>
-            </View>
-            {installed ? (
-              <View
-                style={[
-                  styles.pill,
-                  { backgroundColor: "#3FB9501F", borderColor: "#3FB95066" },
-                ]}
-              >
-                <Text size={1} semibold color="#3FB950">
-                  {t("settings_samp_detected_pill", {
-                    defaultValue: "{{v}} detected",
-                    v: detectedLabel,
-                  })}
-                </Text>
-              </View>
-            ) : sampDetected !== undefined && !(isNative && !gamePath) ? (
-              <View
-                style={[
-                  styles.pill,
-                  { backgroundColor: "#E8912B1F", borderColor: "#E8912B66" },
-                ]}
-              >
-                <Text size={1} semibold color="#E8912B">
-                  {t("settings_status_samp_not_found", {
-                    defaultValue: "Not found",
-                  })}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-          {!installed && !gamePath && !isNative && (
-            <Text
-              size={1}
-              color={`${theme.textPrimary}88`}
-              numberOfLines={2}
-              style={styles.tileSub}
-            >
-              {t("settings_samp_need_bottle", {
-                defaultValue: "Link a bottle with GTA: SA first.",
-              })}
-            </Text>
-          )}
-          {(!!gamePath || isNative) && (
-            <View style={[styles.tileBottom, styles.tileBottomRow]}>
-              <View style={styles.tileBottomDropdown}>
-                <ThemedDropdown
-                  value={getSampVersionName(
-                    sampVersion === "custom"
-                      ? LATEST_SAMP_VERSION
-                      : sampVersion
-                  )}
-                  items={sampMeta.items}
-                  itemMeta={sampMeta.meta}
-                  onChange={(name) =>
-                    setSampVersion(getSampVersionFromName(name))
-                  }
-                  maxVisibleItems={5}
-                />
-              </View>
-              {!!gamePath && installed && (
-                <TouchableOpacity
-                  disabled={clearingCache}
-                  onPress={handleClearCache}
-                  // Same red as Uninstall beside it: both remove files.
-                  style={[styles.sampButton, { backgroundColor: ACTION_RED }]}
-                >
-                  <View style={styles.btnRow}>
-                    {clearingCache ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                    ) : (
-                      <Icon
-                        svg
-                        image={images.icons.broom}
-                        size={sc(13)}
-                        color="#FFFFFF"
-                      />
-                    )}
-                    <Text size={1} semibold color="#FFFFFF">
-                      {clearingCache
-                        ? t("settings_danger_clearing_cache", {
-                            defaultValue: "Clearing…",
-                          })
-                        : t("settings_danger_clear_cache_btn", {
-                            defaultValue: "Clear cache",
-                          })}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              )}
-              {!!gamePath && renderSampAction()}
-            </View>
-          )}
-        </View>
+        {/* ── SA-MP Version (Native; with CrossOver it's in that tab) ── */}
+        {isNative && (
+          <SampVersion
+            gamePath={health === undefined ? undefined : gamePath}
+            isNative
+            recheck={recheckCount}
+            zIndex={20}
+          />
+        )}
 
         {/* ── Debug ───────────────────────────────────────────────── */}
         <View
@@ -975,7 +581,7 @@ const General = () => {
         >
           {/* Title + description on the left, button centred on the right. */}
           <View style={styles.tileHead}>
-            <View style={styles.resetText}>
+            <View style={styles.tileText}>
               <Text semibold size={2} color={theme.textPrimary}>
                 {t("settings_reset_launcher_title", {
                   defaultValue: "open.mp Launcher",
@@ -985,7 +591,7 @@ const General = () => {
                 size={1}
                 color={`${theme.textPrimary}88`}
                 numberOfLines={2}
-                style={styles.resetSub}
+                style={styles.tileTextSub}
               >
                 {t("settings_danger_reset_help_short", {
                   defaultValue:
@@ -1167,7 +773,7 @@ const styles = StyleSheet.create({
     width: sc(200),
   },
   nativeRows: {
-    marginTop: sc(8),
+    marginTop: sc(4),
     gap: sc(5),
   },
   nativeRow: {
@@ -1208,35 +814,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-  },
-  tileBottomRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sc(8),
-  },
-  tileBottomDropdown: {
-    flex: 1,
-    minWidth: 0,
-  },
-  resetText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  resetSub: {
-    marginTop: sc(4),
-    lineHeight: sc(15),
-  },
-  sampButton: {
-    height: sc(34),
-    borderRadius: sc(7),
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: sc(10),
-  },
-  btnRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sc(8),
   },
   updateBox: {
     flexDirection: "row",

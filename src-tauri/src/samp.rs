@@ -108,12 +108,29 @@ pub struct SAMPUserData {
 // and return the first directory that actually contains a game executable.
 #[cfg(not(target_os = "windows"))]
 pub fn get_gtasa_path() -> String {
-    get_gtasa_path_for_bottle("")
+    get_gtasa_path_for_bottle("", "")
+}
+
+// The game's exe in a folder: customGameExe (Settings → Advanced) when it's
+// set and there, else gta_sa.exe, else gta-sa.exe (GTA_SA_EXECUTABLES). Only
+// customGameExe's file name counts: it names the exe in the game folder.
+#[cfg(not(target_os = "windows"))]
+pub fn game_exe_in(dir: &std::path::Path, custom_game_exe: &str) -> Option<std::path::PathBuf> {
+    use crate::constants::GTA_SA_EXECUTABLES;
+    let custom = std::path::Path::new(custom_game_exe.trim())
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string());
+    custom
+        .iter()
+        .map(String::as_str)
+        .chain(GTA_SA_EXECUTABLES.iter().copied())
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn get_gtasa_path_for_bottle(bottle_name: &str) -> String {
-    use crate::constants::{BOTTLE_GAME_SUBPATHS, GTA_SA_EXECUTABLE_ALT};
+pub fn get_gtasa_path_for_bottle(bottle_name: &str, custom_game_exe: &str) -> String {
+    use crate::constants::BOTTLE_GAME_SUBPATHS;
     use std::path::{Path, PathBuf};
 
     let home = match std::env::var("HOME") {
@@ -121,8 +138,7 @@ pub fn get_gtasa_path_for_bottle(bottle_name: &str) -> String {
         Err(_) => return String::new(),
     };
 
-    let exe_names = [GTA_SA_EXECUTABLE_ALT];
-    let has_game = |dir: &Path| exe_names.iter().any(|e| dir.join(e).is_file());
+    let has_game = |dir: &Path| game_exe_in(dir, custom_game_exe).is_some();
 
     let bottles_root =
         PathBuf::from(&home).join("Library/Application Support/CrossOver/Bottles");
@@ -158,6 +174,115 @@ pub fn get_gtasa_path_for_bottle(bottle_name: &str) -> String {
     String::new()
 }
 
+/// Which GTA San Andreas a game folder's exe is (Settings → CrossOver shows
+/// it): SA-MP and open.mp need 1.0 US.
+#[cfg(not(target_os = "windows"))]
+#[derive(serde::Serialize, Clone, PartialEq, Debug)]
+pub struct GameExeEdition {
+    /// The exe looked at (its file name); empty when the folder has none.
+    pub exe: String,
+    /// "us10": 1.0 US, fine. "rockstar": the Rockstar Games Launcher's,
+    /// "steam": Steam's; both need a downgrade. "unknown": an exe SA-MP doesn't
+    /// know. "none": no exe.
+    pub kind: String,
+    /// The edition, for "rockstar" ("1.0.0.22") and "steam" ("NewSteam R2").
+    pub version: String,
+}
+
+// The editions found, by exe path, with the size and modified time they were
+// found at: an exe is hashed again only when it changes.
+#[cfg(not(target_os = "windows"))]
+static EDITIONS: once_cell::sync::Lazy<
+    std::sync::Mutex<
+        std::collections::HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, GameExeEdition)>,
+    >,
+> = once_cell::sync::Lazy::new(Default::default);
+
+#[cfg(not(target_os = "windows"))]
+pub fn identify_game_exe(game_dir: &str, custom_game_exe: &str) -> GameExeEdition {
+    use crate::constants::*;
+
+    let edition = |exe: &str, kind: &str, version: &str| GameExeEdition {
+        exe: exe.to_string(),
+        kind: kind.to_string(),
+        version: version.to_string(),
+    };
+    let Some(path) = game_exe_in(std::path::Path::new(game_dir), custom_game_exe) else {
+        return edition("", "none", "");
+    };
+    let exe = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return edition(&exe, "none", "");
+    };
+    let (size, modified) = (meta.len(), meta.modified().ok());
+    if let Some((s, m, known)) = EDITIONS.lock().unwrap().get(&path) {
+        if *s == size && *m == modified {
+            return known.clone();
+        }
+    }
+
+    // An exe the size of 1.0 US is taken as 1.0 US without hashing it: better
+    // than warning about a game that's fine.
+    let found = if size == GTA_SA_10_US_SIZE {
+        edition(&exe, "us10", "")
+    } else {
+        let md5 = std::fs::read(&path)
+            .map(|bytes| format!("{:x}", md5::compute(bytes)))
+            .unwrap_or_default();
+        let sha256 = || {
+            std::process::Command::new("/usr/bin/shasum")
+                .args(["-a", "256"])
+                .arg(&path)
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.split_whitespace().next().map(str::to_lowercase))
+                .unwrap_or_default()
+        };
+        if let Some((_, name)) = GTA_SA_STEAM_MD5.iter().find(|(m, _)| *m == md5) {
+            edition(&exe, "steam", name)
+        } else {
+            match sha256() {
+                s if s == GTA_SA_ROCKSTAR_SHA256 => edition(&exe, "rockstar", "1.0.0.22"),
+                s if GTA_SA_10_US_SHA256.contains(&s.as_str()) => edition(&exe, "us10", ""),
+                _ => edition(&exe, "unknown", ""),
+            }
+        }
+    };
+    log::info!(
+        "[game_exe] {} ({} bytes): {} {}",
+        path.display(),
+        size,
+        found.kind,
+        found.version
+    );
+    EDITIONS
+        .lock()
+        .unwrap()
+        .insert(path, (size, modified, found.clone()));
+    found
+}
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Serialize, Clone)]
+pub struct GameExeEdition {
+    pub exe: String,
+    pub kind: String,
+    pub version: String,
+}
+
+#[cfg(target_os = "windows")]
+pub fn identify_game_exe(_game_dir: &str, _custom_game_exe: &str) -> GameExeEdition {
+    GameExeEdition {
+        exe: String::new(),
+        kind: "us10".to_string(),
+        version: String::new(),
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn get_nickname() -> String {
     "".to_string()
@@ -183,7 +308,7 @@ pub fn get_gtasa_path() -> String {
 }
 
 #[cfg(target_os = "windows")]
-pub fn get_gtasa_path_for_bottle(_bottle_name: &str) -> String {
+pub fn get_gtasa_path_for_bottle(_bottle_name: &str, _custom_game_exe: &str) -> String {
     get_gtasa_path()
 }
 

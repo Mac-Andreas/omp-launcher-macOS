@@ -1,6 +1,7 @@
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./locales";
+import { Log } from "./utils/logger";
 // import { useGenericPersistentState } from "./states/genericStates";
 // import { usePersistentServers } from "./states/servers";
 // import { useSettings } from "./states/settings";
@@ -49,6 +50,8 @@ async function runner() {
   //   }
   // }
 
+  // Startup timing (the log's timestamps count from the launcher's start).
+  Log.info("[startup] page loaded, rendering");
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <App />
   );

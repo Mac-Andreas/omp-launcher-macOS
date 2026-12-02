@@ -10,6 +10,10 @@ import { useNotification } from "./notification";
 
 interface ServersState {
   servers: Server[];
+  // True while the server list is being fetched (from the launcher's start):
+  // the Internet and Partners tabs show "Loading servers…" until it arrives.
+  loading: boolean;
+  setLoading: (loading: boolean) => void;
   selected?: Server;
   setSelected: (server?: Server) => void;
   setServers: (list: Server[]) => void;
@@ -61,6 +65,8 @@ const emitWithDelay = (event: string, payload: any) =>
 
 const useServers = create<ServersState>()((set, get) => ({
   servers: [],
+  loading: true,
+  setLoading: (loading) => set({ loading }),
   selected: undefined,
   setSelected: (server) => set({ selected: server }),
   setServers: (list) => set({ servers: list }),
